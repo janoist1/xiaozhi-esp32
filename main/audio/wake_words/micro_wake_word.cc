@@ -21,7 +21,12 @@
 #include <tensorflow/lite/micro/micro_interpreter.h>
 #include <tensorflow/lite/micro/micro_mutable_op_resolver.h>
 #include <tensorflow/lite/micro/micro_resource_variable.h>
+// esp-tflite-micro 1.4.x moved the schema header under micro/.
+#if __has_include(<tensorflow/lite/micro/schema/schema_generated.h>)
+#include <tensorflow/lite/micro/schema/schema_generated.h>
+#else
 #include <tensorflow/lite/schema/schema_generated.h>
+#endif
 
 #include "micro_wake_word_models.h"
 
