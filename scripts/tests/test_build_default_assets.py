@@ -172,13 +172,13 @@ class ConfiguredAssetsTest(unittest.TestCase):
         return base, files
 
     def run_builder(self, root, model=None, name_length=32, max_size=None,
-                    model_directory=None):
+                    model_directory=None, extra_config=""):
         sdkconfig = root / "sdkconfig"
         sdkconfig.write_text(
             'CONFIG_IDF_TARGET="esp32s3"\n' + (
                 f"CONFIG_USE_AFE_WAKE_WORD=y\nCONFIG_SR_WN_{model.upper()}=y\n"
                 if model else "CONFIG_WAKE_WORD_DISABLED=y\n"
-            ), encoding="utf-8",
+            ) + extra_config, encoding="utf-8",
         )
         if model:
             model_dir = root / "models/wakenet_model" / (model_directory or model)
@@ -234,6 +234,23 @@ class ConfiguredAssetsTest(unittest.TestCase):
             self.assertNotIn("srmodels.bin", files)
             self.assertNotIn("srmodels", json.loads(files["index.json"][0]))
             self.assertEqual(files["image.bin"], original["image.bin"])
+
+    def test_cli_micro_wake_word_skips_esp_sr_models_and_preserves_ui(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, original = self.base_pack(root)
+            result = self.run_builder(
+                root, "wn9_hiesp",
+                extra_config="CONFIG_USE_MICRO_WAKE_WORD=y\nCONFIG_USE_CUSTOM_WAKE_WORD=y\n",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            files = BUILD.read_assets_entries(root / "configured.bin")
+            self.assertEqual(set(files), {"index.json", "font.bin", "image.bin", "layout.json"})
+            index = json.loads(files["index.json"][0])
+            self.assertNotIn("srmodels", index)
+            self.assertNotIn("multinet_model", index)
+            for resource in ("font.bin", "image.bin", "layout.json"):
+                self.assertEqual(files[resource], original[resource])
 
     def test_cli_rejects_assets_that_exceed_partition_size(self):
         with tempfile.TemporaryDirectory() as directory:

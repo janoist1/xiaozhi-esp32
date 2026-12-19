@@ -12,6 +12,11 @@
 
 #include "audio_service.h"
 #include "wake_words/custom_wake_word.h"
+#if CONFIG_USE_MICRO_WAKE_WORD
+#include <freertos/idf_additions.h>
+
+#include "wake_words/micro_wake_word.h"
+#endif
 
 #define TAG "AfeAudioEngine"
 
@@ -24,6 +29,15 @@ static constexpr bool kUseAfeForVoiceProcessing = false;
 AfeAudioEngine::AfeAudioEngine() { event_group_ = xEventGroupCreate(); }
 
 AfeAudioEngine::~AfeAudioEngine() {
+#if CONFIG_USE_MICRO_WAKE_WORD
+    if (wake_detector_ == WakeDetector::kMicro && processing_task_ != nullptr) {
+        xEventGroupSetBits(event_group_, kMicroProcessingStop);
+        xEventGroupWaitBits(event_group_, kMicroProcessingStopped, pdFALSE, pdTRUE, portMAX_DELAY);
+        // Wait for the worker to finish signaling before freeing its event group.
+        std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+    }
+    micro_wake_word_.reset();
+#endif
     custom_wake_word_.reset();
     if (afe_data_ != nullptr) {
         afe_iface_->destroy(afe_data_);
@@ -72,8 +86,36 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
     char* wakenet_model_name = nullptr;
     char* wakenet_model_name_2 = nullptr;
+#if CONFIG_USE_MICRO_WAKE_WORD
+    if (!micro_wake_word_) {
+        auto detector = std::make_unique<MicroWakeWord>();
+        if (detector->Initialize(codec_, models_)) {
+            for (const auto& phrase : detector->GetWakeWords()) {
+                if (phrase.size() > last_detected_wake_word_.capacity()) {
+                    last_detected_wake_word_.reserve(phrase.size());
+                }
+            }
+            detector->OnWakeWordDetected([this](const std::string& wake_word) {
+                last_detected_wake_word_ = wake_word;
+                xEventGroupClearBits(event_group_, kWakeWordEnabled);
+                UpdateActiveState();
+                if (wake_word_detected_callback_) {
+                    wake_word_detected_callback_(wake_word);
+                }
+            });
+            micro_wake_word_ = std::move(detector);
+            wake_detector_ = WakeDetector::kMicro;
+        } else {
+            ESP_LOGE(TAG, "Failed to initialize microWakeWord, trying ESP-SR models");
+        }
+    }
+#endif
     char* multinet_model_name = nullptr;
-    if (models_ != nullptr && models_->num > 0) {
+    if (
+#if CONFIG_USE_MICRO_WAKE_WORD
+        wake_detector_ != WakeDetector::kMicro &&
+#endif
+        models_ != nullptr && models_->num > 0) {
         multinet_model_name = esp_srmodel_filter(models_, ESP_MN_PREFIX, nullptr);
         for (int i = 0; i < models_->num; ++i) {
             char* name = models_->model_name[i];
@@ -213,7 +255,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         }
     }
 #ifdef CONFIG_AFE_LINEAR_GAIN_X10
-    // Scales only the AFE output (uplink audio, wake-word upload, MultiNet input).
+    // Scales only the AFE output (uplink audio, wake-word upload, external detectors).
     // WakeNet runs inside the AFE before this gain and is not affected.
     afe_config->afe_linear_gain = CONFIG_AFE_LINEAR_GAIN_X10 / 10.0f;
 #endif
@@ -259,30 +301,51 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     }
     afe_iface_->print_pipeline(afe_data_);
 
-    if (processing_task_stack_ == nullptr) {
-        processing_task_stack_ = static_cast<StackType_t*>(
-            heap_caps_malloc(kProcessingTaskStackSize, MALLOC_CAP_SPIRAM));
-    }
-    if (processing_task_buffer_ == nullptr) {
-        processing_task_buffer_ =
-            static_cast<StaticTask_t*>(heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL));
-    }
-    if (processing_task_stack_ == nullptr || processing_task_buffer_ == nullptr) {
-        ESP_LOGE(TAG, "Failed to allocate AFE processing task memory");
-        afe_iface_->destroy(afe_data_);
-        afe_data_ = nullptr;
-        afe_iface_ = nullptr;
-        return false;
-    }
+#if CONFIG_USE_MICRO_WAKE_WORD
+    if (wake_detector_ == WakeDetector::kMicro) {
+        const auto status = xTaskCreateWithCaps(
+            [](void* arg) {
+                auto* engine = static_cast<AfeAudioEngine*>(arg);
+                engine->ProcessingTask();
+                {
+                    std::lock_guard<std::mutex> lock(engine->input_buffer_mutex_);
+                    xEventGroupSetBits(engine->event_group_, kMicroProcessingStopped);
+                }
+                vTaskDeleteWithCaps(nullptr);
+            },
+            "audio_afe", kMicroProcessingTaskStackSize, this, 3, &processing_task_,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (status != pdPASS) {
+            processing_task_ = nullptr;
+        }
+    } else
+#endif
+    {
+        if (processing_task_stack_ == nullptr) {
+            processing_task_stack_ = static_cast<StackType_t*>(
+                heap_caps_malloc(kProcessingTaskStackSize, MALLOC_CAP_SPIRAM));
+        }
+        if (processing_task_buffer_ == nullptr) {
+            processing_task_buffer_ = static_cast<StaticTask_t*>(
+                heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL));
+        }
+        if (processing_task_stack_ == nullptr || processing_task_buffer_ == nullptr) {
+            ESP_LOGE(TAG, "Failed to allocate AFE processing task memory");
+            afe_iface_->destroy(afe_data_);
+            afe_data_ = nullptr;
+            afe_iface_ = nullptr;
+            return false;
+        }
 
-    processing_task_ = xTaskCreateStatic(
-        [](void* arg) {
-            auto* engine = static_cast<AfeAudioEngine*>(arg);
-            engine->ProcessingTask();
-            vTaskDelete(nullptr);
-        },
-        "audio_afe", kProcessingTaskStackSize, this, 3, processing_task_stack_,
-        processing_task_buffer_);
+        processing_task_ = xTaskCreateStatic(
+            [](void* arg) {
+                auto* engine = static_cast<AfeAudioEngine*>(arg);
+                engine->ProcessingTask();
+                vTaskDelete(nullptr);
+            },
+            "audio_afe", kProcessingTaskStackSize, this, 3, processing_task_stack_,
+            processing_task_buffer_);
+    }
     if (processing_task_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create AFE processing task, internal free=%u largest=%u",
                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -296,6 +359,11 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     const char* detector = wake_detector_ == WakeDetector::kWakeNet
                                ? "WakeNet"
                                : (wake_detector_ == WakeDetector::kMultiNet ? "MultiNet" : "none");
+#if CONFIG_USE_MICRO_WAKE_WORD
+    if (wake_detector_ == WakeDetector::kMicro) {
+        detector = "microWakeWord";
+    }
+#endif
     ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, AEC NLP: %s, NS: %s, gain: %.1f, AGC: %s, feed: %d, fetch: %d",
              detector, aec_get_nlp_string(aec_nlp_level), ns_mode, linear_gain, agc ? "WebRTC" : "off",
              afe_iface_->get_feed_chunksize(afe_data_), afe_iface_->get_fetch_chunksize(afe_data_));
@@ -335,12 +403,22 @@ void AfeAudioEngine::EnableWakeWordDetection(bool enable) {
     // WakeNet enable/disable on the AFE instance is applied by ProcessingTask
     // (see ApplyAfeControls), driven by the kWakeWordEnabled bit.
     if (enable) {
+#if CONFIG_USE_MICRO_WAKE_WORD
+        if (wake_detector_ == WakeDetector::kMicro) {
+            micro_wake_word_->Start();
+        }
+#endif
         if (wake_detector_ == WakeDetector::kMultiNet) {
             custom_wake_word_->Start();
         }
         xEventGroupSetBits(event_group_, kWakeWordEnabled);
     } else {
         xEventGroupClearBits(event_group_, kWakeWordEnabled);
+#if CONFIG_USE_MICRO_WAKE_WORD
+        if (wake_detector_ == WakeDetector::kMicro) {
+            micro_wake_word_->Stop();
+        }
+#endif
         if (wake_detector_ == WakeDetector::kMultiNet) {
             custom_wake_word_->Stop();
         }
@@ -369,6 +447,11 @@ void AfeAudioEngine::EnableDeviceAec(bool enable) {
 bool AfeAudioEngine::HasWakeWord() const { return wake_detector_ != WakeDetector::kNone; }
 
 std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
+#if CONFIG_USE_MICRO_WAKE_WORD
+    if (wake_detector_ == WakeDetector::kMicro) {
+        return micro_wake_word_->GetWakeWords();
+    }
+#endif
     return custom_wake_word_ ? custom_wake_word_->GetWakeWords() : wake_words_;
 }
 
@@ -473,8 +556,24 @@ void AfeAudioEngine::ApplyPendingReset() {
 }
 
 void AfeAudioEngine::ProcessingTask() {
+#if CONFIG_USE_MICRO_WAKE_WORD
+    const bool micro = wake_detector_ == WakeDetector::kMicro;
+    // Bound the fetch wait so destruction can stop and join the microWakeWord task.
+    const TickType_t fetch_wait = micro ? pdMS_TO_TICKS(250) : portMAX_DELAY;
+#endif
     while (true) {
-        xEventGroupWaitBits(event_group_, kAfeActive, pdFALSE, pdTRUE, portMAX_DELAY);
+#if CONFIG_USE_MICRO_WAKE_WORD
+        if (micro) {
+            const auto bits = xEventGroupWaitBits(event_group_, kAfeActive | kMicroProcessingStop,
+                                                  pdFALSE, pdFALSE, portMAX_DELAY);
+            if (bits & kMicroProcessingStop) {
+                return;
+            }
+        } else
+#endif
+        {
+            xEventGroupWaitBits(event_group_, kAfeActive, pdFALSE, pdTRUE, portMAX_DELAY);
+        }
         ApplyPendingReset();
         if ((xEventGroupGetBits(event_group_) & kAfeActive) == 0) {
             continue;
@@ -485,7 +584,11 @@ void AfeAudioEngine::ProcessingTask() {
             ApplyAfeControls();
         }
         const uint32_t generation = control_generation_.load();
+#if CONFIG_USE_MICRO_WAKE_WORD
+        auto* result = afe_iface_->fetch_with_delay(afe_data_, fetch_wait);
+#else
         auto* result = afe_iface_->fetch_with_delay(afe_data_, portMAX_DELAY);
+#endif
         if (generation != control_generation_.load() ||
             (xEventGroupGetBits(event_group_) & kAfeActive) == 0) {
             // A disable/re-enable may make an old blocked fetch return after the
@@ -511,6 +614,12 @@ void AfeAudioEngine::ProcessingTask() {
 }
 
 void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
+#if CONFIG_USE_MICRO_WAKE_WORD
+    if (wake_detector_ == WakeDetector::kMicro) {
+        micro_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
+        return;
+    }
+#endif
     if (wake_detector_ == WakeDetector::kMultiNet) {
         custom_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
         return;
@@ -599,6 +708,12 @@ void AfeAudioEngine::OutputRawAudio(const std::vector<int16_t>& data) {
 }
 
 void AfeAudioEngine::EncodeWakeWordData() {
+#if CONFIG_USE_MICRO_WAKE_WORD
+    if (wake_detector_ == WakeDetector::kMicro) {
+        micro_wake_word_->EncodeWakeWordData();
+        return;
+    }
+#endif
     if (wake_detector_ == WakeDetector::kMultiNet) {
         custom_wake_word_->EncodeWakeWordData();
         return;
@@ -690,6 +805,11 @@ void AfeAudioEngine::EncodeWakeWordData() {
 }
 
 bool AfeAudioEngine::GetWakeWordOpus(std::vector<uint8_t>& opus) {
+#if CONFIG_USE_MICRO_WAKE_WORD
+    if (wake_detector_ == WakeDetector::kMicro) {
+        return micro_wake_word_->GetWakeWordOpus(opus);
+    }
+#endif
     if (wake_detector_ == WakeDetector::kMultiNet) {
         return custom_wake_word_->GetWakeWordOpus(opus);
     }

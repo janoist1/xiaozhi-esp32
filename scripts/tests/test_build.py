@@ -1185,6 +1185,19 @@ class BuildOptionTests(unittest.TestCase):
         self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", options)
         self.assertEqual(symbols, ["CONFIG_WAKE_WORD_DISABLED"])
 
+    def test_micro_wake_word_selects_no_esp_sr_model(self):
+        for target in ("esp32s3", "esp32p4", "esp32s31"):
+            with self.subTest(target=target):
+                model, options, symbols = build._wake_word_sdkconfig_options(
+                    "microWakeWord", target
+                )
+                self.assertEqual(model, "microwakeword")
+                self.assertIn("CONFIG_USE_MICRO_WAKE_WORD=y", options)
+                self.assertFalse(any(option.startswith("CONFIG_SR_") for option in options))
+                self.assertEqual(symbols, ["CONFIG_USE_MICRO_WAKE_WORD"])
+        with self.assertRaisesRegex(ValueError, "microWakeWord is not supported"):
+            build._wake_word_sdkconfig_options("microwakeword", "esp32c6")
+
     def test_incompatible_wake_word_model_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "WakeNet9s"):
             build._wake_word_sdkconfig_options(

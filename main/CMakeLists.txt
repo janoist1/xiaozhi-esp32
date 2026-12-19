@@ -1174,6 +1174,56 @@ if(CONFIG_IDF_TARGET_ESP32S3)
 endif()
 
 set(MAIN_PRIV_REQUIRES_EXTRA "")
+if(CONFIG_USE_MICRO_WAKE_WORD AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    list(APPEND MAIN_PRIV_REQUIRES_EXTRA espressif__esp-tflite-micro esp-micro-speech-features)
+    get_filename_component(MICRO_MODEL_DIR "${CONFIG_MICRO_WAKE_WORD_MODEL_DIR}"
+        ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    file(GLOB MICRO_MODELS CONFIGURE_DEPENDS "${MICRO_MODEL_DIR}/*.tflite")
+    file(GLOB MICRO_MODEL_JSON_FILES CONFIGURE_DEPENDS "${MICRO_MODEL_DIR}/*.json")
+    if(NOT MICRO_MODELS)
+        message(FATAL_ERROR "microWakeWord: no .tflite models in '${MICRO_MODEL_DIR}'")
+    endif()
+
+    set(MICRO_MODEL_TABLE "${CMAKE_CURRENT_BINARY_DIR}/micro_wake_word_models.cc")
+    set(MICRO_MODEL_ASM "${CMAKE_CURRENT_BINARY_DIR}/micro_wake_word_flatbuffers.S")
+    set(MICRO_MODEL_DECLARATIONS "")
+    set(MICRO_MODEL_ROWS "")
+    set(MICRO_MODEL_ASM_CONTENT ".section .rodata.embedded,\"a\"\n")
+    set(MICRO_MODEL_MANIFESTS "")
+    set(MICRO_MODEL_INDEX 0)
+    foreach(model IN LISTS MICRO_MODELS)
+        get_filename_component(model_name "${model}" NAME_WLE)
+        set(manifest "${MICRO_MODEL_DIR}/${model_name}.json")
+        if(NOT manifest IN_LIST MICRO_MODEL_JSON_FILES OR IS_DIRECTORY "${manifest}")
+            message(FATAL_ERROR "microWakeWord: '${model}' is missing its manifest '${manifest}'")
+        endif()
+        list(APPEND MICRO_MODEL_MANIFESTS "${manifest}")
+        set(model_symbol "_binary_micro_wake_model_${MICRO_MODEL_INDEX}")
+        set(manifest_symbol "_binary_micro_wake_manifest_${MICRO_MODEL_INDEX}")
+        foreach(symbol IN ITEMS "${model_symbol}" "${manifest_symbol}")
+            string(APPEND MICRO_MODEL_DECLARATIONS
+                "extern const uint8_t ${symbol}_start[];\nextern const uint8_t ${symbol}_end[];\n")
+        endforeach()
+        string(REPLACE "\\" "\\\\" model_literal "${model}")
+        string(REPLACE "\"" "\\\"" model_literal "${model_literal}")
+        string(REPLACE "\\" "\\\\" name_literal "${model_name}")
+        string(REPLACE "\"" "\\\"" name_literal "${name_literal}")
+        # IDF's binary embedder does not align its payloads. FlatBuffers require alignment.
+        string(APPEND MICRO_MODEL_ASM_CONTENT
+            ".balign 16\n.global ${model_symbol}_start\n${model_symbol}_start:\n"
+            ".incbin \"${model_literal}\"\n.global ${model_symbol}_end\n${model_symbol}_end:\n")
+        string(APPEND MICRO_MODEL_ROWS
+            "    {\"${name_literal}\", ${model_symbol}_start, ${model_symbol}_end, "
+            "${manifest_symbol}_start, ${manifest_symbol}_end},\n")
+        math(EXPR MICRO_MODEL_INDEX "${MICRO_MODEL_INDEX} + 1")
+    endforeach()
+    file(GENERATE OUTPUT "${MICRO_MODEL_ASM}" CONTENT "${MICRO_MODEL_ASM_CONTENT}")
+    set_source_files_properties("${MICRO_MODEL_ASM}" PROPERTIES OBJECT_DEPENDS "${MICRO_MODELS}")
+    file(GENERATE OUTPUT "${MICRO_MODEL_TABLE}" CONTENT
+        "#include \"wake_words/micro_wake_word_models.h\"\n\nextern \"C\" {\n${MICRO_MODEL_DECLARATIONS}}\n\nconst MicroWakeWordModel kMicroWakeWordModels[] = {\n${MICRO_MODEL_ROWS}};\nconst size_t kMicroWakeWordModelCount = ${MICRO_MODEL_INDEX};\n")
+    list(APPEND SOURCES "audio/wake_words/micro_wake_word.cc"
+        "${MICRO_MODEL_TABLE}" "${MICRO_MODEL_ASM}")
+endif()
 if(CONFIG_XIAOZHI_NETWORK_ETHERNET AND CONFIG_XIAOZHI_ETH_PHY_IP101)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA espressif__ip101)
 endif()
@@ -1247,6 +1297,19 @@ idf_component_register(SRCS ${SOURCES}
 # Keep project-owned C++ on GNU C++23. ESP-IDF 6 may default to a newer
 # dialect; pin the baseline so main/ does not depend on it.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    if(CONFIG_USE_MICRO_WAKE_WORD)
+        idf_component_get_property(MICRO_FRONTEND_LIB esp-micro-speech-features COMPONENT_LIB)
+        # Route only the frontend component's libc allocations to PSRAM.
+        target_compile_options(${MICRO_FRONTEND_LIB} PRIVATE
+            "$<$<COMPILE_LANGUAGE:C>:-include;${CMAKE_CURRENT_SOURCE_DIR}/audio/wake_words/micro_frontend_alloc.h>")
+
+        set(MICRO_MODEL_INDEX 0)
+        foreach(manifest IN LISTS MICRO_MODEL_MANIFESTS)
+            target_add_binary_data(${COMPONENT_LIB} "${manifest}" BINARY
+                RENAME_TO "micro_wake_manifest_${MICRO_MODEL_INDEX}")
+            math(EXPR MICRO_MODEL_INDEX "${MICRO_MODEL_INDEX} + 1")
+        endforeach()
+    endif()
     target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++23>)
     # Bound individual frames in project-owned code; task call chains still need runtime checks.
     target_compile_options(${COMPONENT_LIB} PRIVATE

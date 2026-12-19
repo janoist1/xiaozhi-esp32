@@ -14,11 +14,15 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
 #include <freertos/task.h>
+#include <sdkconfig.h>
 
 #include "audio_engine.h"
 #include "wake_words/wake_word_audio_cache.h"
 
 class CustomWakeWord;
+#if CONFIG_USE_MICRO_WAKE_WORD
+class MicroWakeWord;
+#endif
 
 class AfeAudioEngine : public AudioEngine {
 public:
@@ -53,6 +57,9 @@ private:
         kNone,
         kWakeNet,
         kMultiNet,
+#if CONFIG_USE_MICRO_WAKE_WORD
+        kMicro,
+#endif
     };
 
     std::string wake_word_model_name_;
@@ -61,6 +68,11 @@ private:
     static constexpr EventBits_t kVoiceProcessingEnabled = 1 << 1;
     static constexpr EventBits_t kAfeActive = 1 << 2;
     static constexpr size_t kProcessingTaskStackSize = 4096;
+#if CONFIG_USE_MICRO_WAKE_WORD
+    static constexpr size_t kMicroProcessingTaskStackSize = 12288;
+    static constexpr EventBits_t kMicroProcessingStop = 1 << 3;
+    static constexpr EventBits_t kMicroProcessingStopped = 1 << 4;
+#endif
 
     AudioCodec* codec_ = nullptr;
     srmodel_list_t* models_ = nullptr;
@@ -86,6 +98,9 @@ private:
     WakeDetector wake_detector_ = WakeDetector::kNone;
 
     std::unique_ptr<CustomWakeWord> custom_wake_word_;
+#if CONFIG_USE_MICRO_WAKE_WORD
+    std::unique_ptr<MicroWakeWord> micro_wake_word_;
+#endif
     std::vector<std::string> wake_words_;
     std::string last_detected_wake_word_;
     std::vector<int16_t> input_buffer_;

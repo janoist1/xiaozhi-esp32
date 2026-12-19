@@ -682,6 +682,7 @@ def read_wake_word_type_from_sdkconfig(sdkconfig_path):
             'use_esp_wake_word': False,
             'use_afe_wake_word': False,
             'use_custom_wake_word': False,
+            'use_micro_wake_word': False,
             'wake_word_disabled': True
         }
         
@@ -689,6 +690,7 @@ def read_wake_word_type_from_sdkconfig(sdkconfig_path):
         'use_esp_wake_word': False,
         'use_afe_wake_word': False,
         'use_custom_wake_word': False,
+        'use_micro_wake_word': False,
         'wake_word_disabled': False
     }
     
@@ -705,6 +707,8 @@ def read_wake_word_type_from_sdkconfig(sdkconfig_path):
                 config_values['use_afe_wake_word'] = True
             elif 'CONFIG_USE_CUSTOM_WAKE_WORD=y' in line:
                 config_values['use_custom_wake_word'] = True
+            elif 'CONFIG_USE_MICRO_WAKE_WORD=y' in line:
+                config_values['use_micro_wake_word'] = True
             elif 'CONFIG_WAKE_WORD_DISABLED=y' in line:
                 config_values['wake_word_disabled'] = True
     
@@ -1005,6 +1009,11 @@ def main():
 
     # Read wake word type configuration from sdkconfig
     wake_word_config = read_wake_word_type_from_sdkconfig(args.sdkconfig)
+    if wake_word_config['use_micro_wake_word']:
+        # microWakeWord models are linked into the app. Ignore stale ESP-SR selections.
+        wake_word_config['use_esp_wake_word'] = False
+        wake_word_config['use_afe_wake_word'] = False
+        wake_word_config['use_custom_wake_word'] = False
     
     # Read SR models from sdkconfig
     wakenet_model_names = read_wakenet_from_sdkconfig(args.sdkconfig)

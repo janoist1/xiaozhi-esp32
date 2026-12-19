@@ -353,12 +353,18 @@ def _wake_word_sdkconfig_options(
         options.append("CONFIG_WAKE_WORD_DISABLED=y")
         return normalized, options, ["CONFIG_WAKE_WORD_DISABLED"]
 
+    if normalized == "microwakeword":
+        if target not in _AFE_WAKE_WORD_TARGETS:
+            raise ValueError(f"microWakeWord is not supported for target {target}")
+        options.append("CONFIG_USE_MICRO_WAKE_WORD=y")
+        return normalized, options, ["CONFIG_USE_MICRO_WAKE_WORD"]
+
     if target not in _ESP_WAKE_WORD_TARGETS | _AFE_WAKE_WORD_TARGETS:
         raise ValueError(f"Wake-word selection is not supported for target {target}")
     if not _WAKE_WORD_MODEL_PATTERN.fullmatch(normalized):
         raise ValueError(
             f"Invalid wake word {wake_word!r}. Use 'disabled', "
-            "'nihaoxiaozhi', 'hiesp', or an ESP-SR model name such as "
+            "'nihaoxiaozhi', 'hiesp', 'microwakeword', or an ESP-SR model name such as "
             "'wn9_jarvis_tts'."
         )
     if target in _LITE_WAKE_WORD_TARGETS and not normalized.startswith("wn9s_"):
@@ -412,6 +418,8 @@ def _wake_word_display_option(
     is unknown, no option is emitted and the firmware keeps parsing the words
     from the model metadata at runtime.
     """
+    if model == "microwakeword":
+        return None  # The detector advertises the phrases in its embedded manifests.
     if display_name:
         return _kconfig_string_option("CONFIG_WAKE_WORD_DISPLAY_NAME", display_name)
     if not kconfig_path.exists():
@@ -1908,7 +1916,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         metavar="MODEL",
         help=(
             "Wake-word model (for example wn9_jarvis_tts), "
-            "'nihaoxiaozhi', 'hiesp', or 'disabled'. Defaults to nihaoxiaozhi "
+            "'nihaoxiaozhi', 'hiesp', 'microwakeword', or 'disabled'. Defaults to nihaoxiaozhi "
             "for zh-CN/zh-TW and hiesp otherwise; disabled on unsupported boards"
         ),
     )

@@ -1,0 +1,24 @@
+{
+  "type": "micro",
+  "wake_word": "Mikrobi",
+  "author": "ai-robot",
+  "website": "",
+  "model": "mikrobi.tflite",
+  "trained_languages": [
+    "hu"
+  ],
+  "version": 2,
+  "micro": {
+    "probability_cutoff": 0.9,
+    "sliding_window_size": 5,
+    "feature_step_size": 10,
+    "tensor_arena_size": 30000,
+    "minimum_esphome_version": "2024.7.0"
+  },
+  "eval": {
+    "frr_synthetic": 0.003,
+    "fa_per_hour_hu_speech": 0.0,
+    "neg_hours": 4.4059,
+    "weights": "last_weights step 12000"
+  }
+}
