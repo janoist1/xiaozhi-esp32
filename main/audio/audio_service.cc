@@ -427,20 +427,34 @@ void AudioService::OpusCodecTask() {
                 decoder_lock.unlock();
                 if (ret == ESP_AUDIO_ERR_OK) {
                     task.pcm.resize(out_frame.decoded_size / sizeof(int16_t));
-                    if (decoder_sample_rate_ != codec_->output_sample_rate() &&
-                        output_resampler_ != nullptr) {
+                    if (decoder_sample_rate_ == codec_->output_sample_rate()) {
+                        decoded = true;
+                    } else if (output_resampler_ == nullptr) {
+                        ESP_LOGW(TAG, "Dropping audio packet: no resampler for %d to %d Hz",
+                                 decoder_sample_rate_, codec_->output_sample_rate());
+                    } else {
                         uint32_t target_size = 0;
-                        esp_ae_rate_cvt_get_max_out_sample_num(output_resampler_, task.pcm.size(),
-                                                               &target_size);
-                        std::vector<int16_t> resampled(target_size);
-                        uint32_t actual_output = target_size;
-                        esp_ae_rate_cvt_process(output_resampler_, (esp_ae_sample_t)task.pcm.data(),
-                                                task.pcm.size(), (esp_ae_sample_t)resampled.data(),
-                                                &actual_output);
-                        resampled.resize(actual_output);
-                        task.pcm = std::move(resampled);
+                        auto resampler_ret = esp_ae_rate_cvt_get_max_out_sample_num(
+                            output_resampler_, task.pcm.size(), &target_size);
+                        if (resampler_ret != ESP_AE_ERR_OK || target_size == 0) {
+                            ESP_LOGW(TAG, "Failed to get output resampler size: %d", resampler_ret);
+                        } else {
+                            std::vector<int16_t> resampled(target_size);
+                            uint32_t actual_output = target_size;
+                            resampler_ret = esp_ae_rate_cvt_process(
+                                output_resampler_, (esp_ae_sample_t)task.pcm.data(),
+                                task.pcm.size(), (esp_ae_sample_t)resampled.data(), &actual_output);
+                            if (resampler_ret == ESP_AE_ERR_OK && actual_output <= target_size) {
+                                resampled.resize(actual_output);
+                                task.pcm = std::move(resampled);
+                                decoded = true;
+                            } else {
+                                ESP_LOGW(TAG, "Output resampling failed: ret=%d, samples=%lu/%lu",
+                                         resampler_ret, (unsigned long)actual_output,
+                                         (unsigned long)target_size);
+                            }
+                        }
                     }
-                    decoded = true;
                 } else {
                     ESP_LOGE(TAG, "Failed to decode audio after resize, error code: %d", ret);
                 }
@@ -530,7 +544,8 @@ void AudioService::OpusCodecTask() {
 }
 
 void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
-    if (decoder_sample_rate_ == sample_rate && decoder_duration_ms_ == frame_duration) {
+    if (opus_decoder_ != nullptr && decoder_sample_rate_ == sample_rate &&
+        decoder_duration_ms_ == frame_duration) {
         return;
     }
     std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
@@ -549,14 +564,14 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
     decoder_duration_ms_ = frame_duration;
     decoder_frame_size_ = decoder_sample_rate_ / 1000 * frame_duration;
 
+    if (output_resampler_ != nullptr) {
+        esp_ae_rate_cvt_close(output_resampler_);
+        output_resampler_ = nullptr;
+    }
     auto codec = Board::GetInstance().GetAudioCodec();
     if (decoder_sample_rate_ != codec->output_sample_rate()) {
         ESP_LOGI(TAG, "Resampling audio from %d to %d", decoder_sample_rate_,
                  codec->output_sample_rate());
-        if (output_resampler_ != nullptr) {
-            esp_ae_rate_cvt_close(output_resampler_);
-            output_resampler_ = nullptr;
-        }
         esp_ae_rate_cvt_cfg_t output_resampler_cfg =
             RATE_CVT_CFG(decoder_sample_rate_, codec->output_sample_rate(), ESP_AUDIO_MONO);
         auto resampler_ret = esp_ae_rate_cvt_open(&output_resampler_cfg, &output_resampler_);
