@@ -65,6 +65,7 @@ list(APPEND SOURCES
     "boards/common/sleep_timer.cc"
     "boards/common/sy6970.cc"
     "boards/common/system_reset.cc"
+    "protocols/tls_session_cache.cc"
 )
 if(CONFIG_XIAOZHI_NETWORK_ETHERNET)
     list(APPEND SOURCES "boards/common/ethernet_board.cc")
@@ -1236,6 +1237,7 @@ idf_component_register(SRCS ${SOURCES}
                         http_parser
                         spi_flash
                         mbedtls
+                        esp-tls
                         console
                         efuse
                         bt
@@ -1243,6 +1245,11 @@ idf_component_register(SRCS ${SOURCES}
                         xiaozhi-fonts
                         ${MAIN_PRIV_REQUIRES_EXTRA}
                     )
+
+# TLS session resumption for the esp-ml307 transport (protocols/tls_session_cache.cc).
+if(CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_tls_conn_new_sync")
+endif()
 
 # Keep project-owned C++ on GNU C++23. ESP-IDF 6 may default to a newer
 # dialect; pin the baseline so main/ does not depend on it.
