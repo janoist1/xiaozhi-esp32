@@ -14,7 +14,10 @@
 
 WebsocketProtocol::WebsocketProtocol() { event_group_handle_ = xEventGroupCreate(); }
 
-WebsocketProtocol::~WebsocketProtocol() { vEventGroupDelete(event_group_handle_); }
+WebsocketProtocol::~WebsocketProtocol() {
+    CloseAudioChannel();
+    vEventGroupDelete(event_group_handle_);
+}
 
 bool WebsocketProtocol::Start() {
     // Only connect to server when audio channel is needed
@@ -73,10 +76,19 @@ bool WebsocketProtocol::IsAudioChannelOpened() const {
 
 void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
     (void)send_goodbye;  // Websocket doesn't need to send goodbye message
-    websocket_.reset();
+    // Let an in-flight Pong finish, then destroy the socket outside the lock.
+    // Destruction waits for the receive task, which may itself be entering OnPing.
+    std::shared_ptr<WebSocket> closing;
+    {
+        std::lock_guard lock(pong_mutex_);
+        closing = std::move(websocket_);
+    }
 }
 
 bool WebsocketProtocol::OpenAudioChannel() {
+    // Finish the previous receive task before publishing a replacement socket.
+    CloseAudioChannel();
+
     Settings settings("websocket", false);
     std::string url = settings.GetString("url");
     std::string token = settings.GetString("token");
@@ -158,19 +170,30 @@ bool WebsocketProtocol::OpenAudioChannel() {
         last_incoming_time_ = std::chrono::steady_clock::now();
     });
 
-    // Callbacks run on the transport's receive task, which on 4G modems is the
-    // AT event task and cannot send, so the Pong is sent from the main task.
-    std::weak_ptr<WebSocket> weak_websocket = websocket_;
-    websocket_->OnPing([weak_websocket](const char* data, size_t len) {
-        Application::GetInstance().Schedule([weak_websocket, payload = std::string(data, len)]() {
-            if (auto websocket = weak_websocket.lock()) {
-                websocket->SendPong(payload.data(), payload.size());
+    if (Board::GetInstance().GetBoardType() == "wifi") {
+        // Reply on the ESP receive task even when the main task is busy. WebSocket
+        // serializes frame writes. This lock only protects against socket teardown.
+        websocket_->OnPing([this](const char* data, size_t len) {
+            std::lock_guard lock(pong_mutex_);
+            if (websocket_) {
+                websocket_->SendPong(data, len);
             }
         });
-    });
+    } else {
+        // The modem's AT event task must remain free to parse the send response.
+        std::weak_ptr<WebSocket> weak_websocket = websocket_;
+        websocket_->OnPing([weak_websocket](const char* data, size_t len) {
+            Application::GetInstance().Schedule(
+                [weak_websocket, payload = std::string(data, len)]() {
+                    if (auto websocket = weak_websocket.lock()) {
+                        websocket->SendPong(payload.data(), payload.size());
+                    }
+                });
+        });
+    }
 
     // Only report a close if the hello path cleared WEBSOCKET_PROTOCOL_OPENING_EVENT first.
-    // The caller returns to idle on failed opens, including disconnects during reset().
+    // The caller returns to idle on failed opens, including disconnects during teardown.
     xEventGroupSetBits(event_group_handle_, WEBSOCKET_PROTOCOL_OPENING_EVENT);
     websocket_->OnDisconnected([this]() {
         ESP_LOGI(TAG, "Websocket disconnected");
@@ -192,14 +215,14 @@ bool WebsocketProtocol::OpenAudioChannel() {
         ESP_LOGE(TAG, "Failed to connect to websocket server: %s",
                  connected.error().ToString().c_str());
         SetError(Lang::Strings::SERVER_NOT_CONNECTED, url);
-        websocket_.reset();
+        CloseAudioChannel();
         return false;
     }
 
     // Send hello message to describe the client
     auto message = GetHelloMessage();
     if (!SendText(message)) {
-        websocket_.reset();
+        CloseAudioChannel();
         return false;
     }
 
@@ -218,7 +241,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
             ESP_LOGE(TAG, "Failed to receive server hello");
         }
         SetError(Lang::Strings::SERVER_TIMEOUT);
-        websocket_.reset();
+        CloseAudioChannel();
         return false;
     }
 

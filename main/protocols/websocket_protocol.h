@@ -4,9 +4,10 @@
 
 #include "protocol.h"
 
-#include <web_socket.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
+#include <web_socket.h>
+#include <mutex>
 
 #define WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT (1 << 0)
 #define WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT (1 << 1)
@@ -25,6 +26,7 @@ public:
 
 private:
     EventGroupHandle_t event_group_handle_;
+    std::mutex pong_mutex_;
     std::shared_ptr<WebSocket> websocket_;
     int version_ = 1;
 
