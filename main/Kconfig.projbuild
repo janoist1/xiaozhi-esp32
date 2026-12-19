@@ -946,6 +946,13 @@ choice DISPLAY_ESP32S3_TOUCH_LCD_1_85C
         bool "version 2.0"
 endchoice
 
+config LCD_SPI_DRAW_BUFFER_LINES
+    int "SPI LCD LVGL draw buffer height (lines)"
+    default 20
+    range 4 100
+    help
+        Height of the DMA-capable LVGL draw buffer used by SpiLcdDisplay.
+        Fewer lines save internal RAM at the cost of more SPI transactions.
 
 choice DISPLAY_STYLE
     prompt "Select display style"

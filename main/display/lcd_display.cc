@@ -177,7 +177,11 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
         .io_handle = panel_io_,
         .panel_handle = panel_,
         .control_handle = nullptr,
+#ifdef CONFIG_LCD_SPI_DRAW_BUFFER_LINES
+        .buffer_size = static_cast<uint32_t>(width_ * CONFIG_LCD_SPI_DRAW_BUFFER_LINES),
+#else
         .buffer_size = static_cast<uint32_t>(width_ * 20),
+#endif
         .double_buffer = false,
         .trans_size = 0,
         .hres = static_cast<uint32_t>(width_),
