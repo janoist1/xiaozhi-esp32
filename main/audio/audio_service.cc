@@ -204,19 +204,47 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
         if (!codec_->InputData(data)) {
             return false;
         }
-        if (input_resampler_ != nullptr) {
-            std::lock_guard<std::mutex> lock(input_resampler_mutex_);
-            uint32_t in_sample_num = data.size() / codec_->input_channels();
-            uint32_t output_samples = 0;
-            esp_ae_rate_cvt_get_max_out_sample_num(input_resampler_, in_sample_num,
-                                                   &output_samples);
-            auto resampled = std::vector<int16_t>(output_samples * codec_->input_channels());
-            uint32_t actual_output = output_samples;
-            esp_ae_rate_cvt_process(input_resampler_, (esp_ae_sample_t)data.data(), in_sample_num,
-                                    (esp_ae_sample_t)resampled.data(), &actual_output);
-            resampled.resize(actual_output * codec_->input_channels());
-            data = std::move(resampled);
+        std::lock_guard<std::mutex> lock(input_resampler_mutex_);
+        auto should_log_error = [] {
+            static int64_t next_log_time = 0;
+            int64_t now = esp_timer_get_time();
+            if (now < next_log_time) {
+                return false;
+            }
+            next_log_time = now + 1000000;
+            return true;
+        };
+        if (input_resampler_ == nullptr) {
+            if (should_log_error()) {
+                ESP_LOGW(TAG, "No input resampler for %d to %d Hz", codec_->input_sample_rate(),
+                         sample_rate);
+            }
+            return false;
         }
+        uint32_t in_sample_num = data.size() / codec_->input_channels();
+        uint32_t output_samples = 0;
+        auto ret = esp_ae_rate_cvt_get_max_out_sample_num(input_resampler_, in_sample_num,
+                                                          &output_samples);
+        if (ret != ESP_AE_ERR_OK || output_samples == 0) {
+            if (should_log_error()) {
+                ESP_LOGW(TAG, "Invalid input resampler size: ret=%d, samples=%lu", ret,
+                         (unsigned long)output_samples);
+            }
+            return false;
+        }
+        auto resampled = std::vector<int16_t>(output_samples * codec_->input_channels());
+        uint32_t actual_output = output_samples;
+        ret = esp_ae_rate_cvt_process(input_resampler_, (esp_ae_sample_t)data.data(), in_sample_num,
+                                      (esp_ae_sample_t)resampled.data(), &actual_output);
+        if (ret != ESP_AE_ERR_OK || actual_output > output_samples) {
+            if (should_log_error()) {
+                ESP_LOGW(TAG, "Input resampling failed: ret=%d, samples=%lu/%lu", ret,
+                         (unsigned long)actual_output, (unsigned long)output_samples);
+            }
+            return false;
+        }
+        resampled.resize(actual_output * codec_->input_channels());
+        data = std::move(resampled);
     } else {
         data.resize(samples * codec_->input_channels());
         if (!codec_->InputData(data)) {
