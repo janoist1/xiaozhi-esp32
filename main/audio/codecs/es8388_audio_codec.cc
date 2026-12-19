@@ -1,6 +1,7 @@
 #include "es8388_audio_codec.h"
 
 #include <esp_log.h>
+#include <esp_timer.h>
 
 #define TAG "Es8388AudioCodec"
 
@@ -215,15 +216,35 @@ void Es8388AudioCodec::EnableOutput(bool enable) {
 }
 
 int Es8388AudioCodec::Read(int16_t* dest, int samples) {
-    if (input_enabled_) {
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
+    if (!input_enabled_ || input_dev_ == nullptr || dest == nullptr) {
+        return 0;
+    }
+    int ret = esp_codec_dev_read(input_dev_, dest, samples * sizeof(int16_t));
+    if (ret != ESP_CODEC_DEV_OK) {
+        static int64_t next_log_time = 0;
+        int64_t now = esp_timer_get_time();
+        if (now >= next_log_time) {
+            next_log_time = now + 1000000;
+            ESP_LOGE(TAG, "esp_codec_dev_read failed: %d", ret);
+        }
+        return 0;
     }
     return samples;
 }
 
 int Es8388AudioCodec::Write(const int16_t* data, int samples) {
-    if (output_enabled_ && output_dev_ && data != nullptr) {
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(output_dev_, (void*)data, samples * sizeof(int16_t)));
+    if (!output_enabled_ || output_dev_ == nullptr || data == nullptr) {
+        return 0;
+    }
+    int ret = esp_codec_dev_write(output_dev_, (void*)data, samples * sizeof(int16_t));
+    if (ret != ESP_CODEC_DEV_OK) {
+        static int64_t next_log_time = 0;
+        int64_t now = esp_timer_get_time();
+        if (now >= next_log_time) {
+            next_log_time = now + 1000000;
+            ESP_LOGE(TAG, "esp_codec_dev_write failed: %d", ret);
+        }
+        return 0;
     }
     return samples;
 }
