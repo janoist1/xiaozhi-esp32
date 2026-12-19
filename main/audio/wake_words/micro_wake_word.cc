@@ -439,7 +439,6 @@ struct MicroWakeWord::State {
     std::shared_ptr<WakeWordUpload> upload;
 #endif
 #if CONFIG_MICRO_WAKE_WORD_TIMING_LOG
-    int64_t last_log_us = 0;
     int64_t frontend_us = 0;
     unsigned frontend_steps = 0;
     PsramBuffer<char> log;
@@ -513,6 +512,9 @@ bool MicroWakeWord::Initialize(AudioCodec* codec, srmodel_list_t*) {
     for (const auto& model : state->models) {
         state->log_size += model.phrase.size() + 128;
     }
+    state->ResetTiming();
+    ESP_LOGI(kTag, "Timing log enabled, every %d s of detector activity",
+             static_cast<int>(kLogIntervalUs / 1000000));
     state->log.reset(static_cast<char*>(heap_caps_malloc(state->log_size, kPsramCaps)));
     if (!state->log) {
         ESP_LOGE(kTag, "Could not allocate timing log buffer");
@@ -555,9 +557,8 @@ void MicroWakeWord::Start() {
 #if CONFIG_SEND_WAKE_WORD_DATA
     state_->audio_cache.Clear();
 #endif
-#if CONFIG_MICRO_WAKE_WORD_TIMING_LOG
-    state_->ResetTiming();
-#endif
+    // The timing window is not reset here: frequent re-enables of wake-word detection
+    // could keep restarting a wall-clock window so the log never printed.
     running_ = true;
 }
 
@@ -658,7 +659,6 @@ void MicroWakeWord::ProcessStep() {
 
 #if CONFIG_MICRO_WAKE_WORD_TIMING_LOG
 void MicroWakeWord::State::ResetTiming() {
-    last_log_us = esp_timer_get_time();
     frontend_us = 0;
     frontend_steps = 0;
     for (auto& model : models) {
@@ -667,7 +667,8 @@ void MicroWakeWord::State::ResetTiming() {
 }
 
 void MicroWakeWord::State::LogTiming() {
-    if (esp_timer_get_time() - last_log_us < kLogIntervalUs) {
+    // 100 frontend steps per second of fed audio; wall time would also count idle gaps.
+    if (static_cast<int64_t>(frontend_steps) < kLogIntervalUs / (kFeatureStepMs * 1000)) {
         return;
     }
     size_t offset = 0;
