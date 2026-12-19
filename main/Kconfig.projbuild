@@ -1053,6 +1053,15 @@ config WAKE_WORD_MODEL_ID
         different model. scripts/build.py sets this together with
         WAKE_WORD_DISPLAY_NAME.
 
+config AFE_SINGLE_WAKENET_MODEL
+    bool "Load only the configured wake word model (CONFIG_WAKE_WORD_MODEL_ID)"
+    default n
+    depends on USE_AFE_WAKE_WORD
+    help
+        Load the WakeNet model whose name exactly matches WAKE_WORD_MODEL_ID.
+        If the ID is empty or unavailable, use the first WakeNet model.
+        When disabled, the AFE loads the first two available WakeNet models.
+
 config CUSTOM_WAKE_WORD_DISPLAY
     string "Custom Wake Word Display"
     default "小土豆"
@@ -1090,9 +1099,32 @@ config USE_AUDIO_PROCESSOR
     default y
     depends on (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31) && SPIRAM
     help
-        Enable the shared AFE uplink path with AEC and VAD. Noise suppression
-        is not enabled because this project does not provide an NSNet model.
+        Enable the shared AFE uplink path with AEC and VAD.
         Requires ESP32-S3, ESP32-P4, or ESP32-S31 with PSRAM.
+
+choice AFE_AEC_NLP_LEVEL
+    prompt "AFE echo suppression level"
+    default AFE_AEC_NLP_LEVEL_VERYAGGR
+    depends on USE_AUDIO_PROCESSOR
+    help
+        Set the strength of residual echo suppression when AEC is active.
+
+    config AFE_AEC_NLP_LEVEL_NORMAL
+        bool "Normal"
+
+    config AFE_AEC_NLP_LEVEL_AGGR
+        bool "Aggressive"
+
+    config AFE_AEC_NLP_LEVEL_VERYAGGR
+        bool "Very aggressive"
+endchoice
+
+config AFE_NS_WEBRTC
+    bool "Enable WebRTC noise suppression in the AFE"
+    default n
+    depends on USE_AUDIO_PROCESSOR
+    help
+        Use WebRTC noise suppression without an NSNet model.
 
 config USE_DEVICE_AEC
     bool "Enable Device-Side AEC"

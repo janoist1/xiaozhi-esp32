@@ -71,15 +71,44 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     }
 
     char* wakenet_model_name = nullptr;
+    char* wakenet_model_name_2 = nullptr;
     char* multinet_model_name = nullptr;
     if (models_ != nullptr && models_->num > 0) {
-        wakenet_model_name = esp_srmodel_filter(models_, ESP_WN_PREFIX, nullptr);
         multinet_model_name = esp_srmodel_filter(models_, ESP_MN_PREFIX, nullptr);
-        wake_word_model_name_ = wakenet_model_name != nullptr ? wakenet_model_name : "";
         for (int i = 0; i < models_->num; ++i) {
-            ESP_LOGI(TAG, "Model %d: %s", i, models_->model_name[i]);
+            char* name = models_->model_name[i];
+            if (name == nullptr) {
+                continue;
+            }
+            if (strncmp(name, ESP_WN_PREFIX, strlen(ESP_WN_PREFIX)) != 0) {
+                ESP_LOGI(TAG, "Model %d: %s", i, name);
+                continue;
+            }
+#if defined(CONFIG_AFE_SINGLE_WAKENET_MODEL) && CONFIG_AFE_SINGLE_WAKENET_MODEL
+            // Keep the first WakeNet as a fallback until we find an exact match.
+            if (wakenet_model_name == nullptr || strcmp(name, CONFIG_WAKE_WORD_MODEL_ID) == 0) {
+                wakenet_model_name = name;
+            }
+#else
+            if (wakenet_model_name == nullptr) {
+                wakenet_model_name = name;
+            } else if (wakenet_model_name_2 == nullptr) {
+                wakenet_model_name_2 = name;
+            }
+#endif
         }
     }
+
+#if defined(CONFIG_AFE_SINGLE_WAKENET_MODEL) && CONFIG_AFE_SINGLE_WAKENET_MODEL
+    if (multinet_model_name == nullptr) {
+        if (wakenet_model_name == nullptr) {
+            ESP_LOGW(TAG, "No WakeNet model available");
+        } else if (strcmp(wakenet_model_name, CONFIG_WAKE_WORD_MODEL_ID) != 0) {
+            ESP_LOGW(TAG, "WakeNet model '%s' not found, using the first available model",
+                     CONFIG_WAKE_WORD_MODEL_ID);
+        }
+    }
+#endif
 
     if (multinet_model_name != nullptr) {
         wake_detector_ = WakeDetector::kMultiNet;
@@ -133,8 +162,19 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
     afe_config->aec_init = codec_->input_reference();
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
+#if defined(CONFIG_AFE_AEC_NLP_LEVEL_NORMAL) && CONFIG_AFE_AEC_NLP_LEVEL_NORMAL
+    afe_config->aec_nlp_level = AEC_NLP_LEVEL_NORMAL;
+#elif defined(CONFIG_AFE_AEC_NLP_LEVEL_AGGR) && CONFIG_AFE_AEC_NLP_LEVEL_AGGR
+    afe_config->aec_nlp_level = AEC_NLP_LEVEL_AGGR;
+#else
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
+#endif
+#if defined(CONFIG_AFE_NS_WEBRTC) && CONFIG_AFE_NS_WEBRTC
+    afe_config->ns_init = true;
+    afe_config->afe_ns_mode = AFE_NS_MODE_WEBRTC;
+#else
     afe_config->ns_init = false;
+#endif
     afe_config->vad_init = kUseAfeForVoiceProcessing;
     afe_config->vad_mode = VAD_MODE_0;
     afe_config->vad_min_noise_ms = 100;
@@ -142,23 +182,13 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         afe_config->vad_model_name = vad_model_name;
     }
     afe_config->wakenet_init = wake_detector_ == WakeDetector::kWakeNet;
-    afe_config->wakenet_model_name = nullptr;
-    afe_config->wakenet_model_name_2 = nullptr;
-    if (wake_detector_ == WakeDetector::kWakeNet && models_ != nullptr) {
-        std::vector<char*> wakenet_models;
-        for (int i = 0; i < models_->num; ++i) {
-            char* name = models_->model_name[i];
-            if (name != nullptr && strncmp(name, ESP_WN_PREFIX, strlen(ESP_WN_PREFIX)) == 0) {
-                wakenet_models.push_back(name);
-            }
-        }
-        if (!wakenet_models.empty()) {
-            afe_config->wakenet_model_name = wakenet_models[0];
-        }
-        if (wakenet_models.size() > 1) {
-            afe_config->wakenet_model_name_2 = wakenet_models[1];
-        }
-        // Only the two models selected above are active in the AFE.
+    afe_config->wakenet_model_name = afe_config->wakenet_init ? wakenet_model_name : nullptr;
+    afe_config->wakenet_model_name_2 = afe_config->wakenet_init ? wakenet_model_name_2 : nullptr;
+    if (afe_config->wakenet_model_name != nullptr) {
+        wake_word_model_name_ = afe_config->wakenet_model_name;
+        ESP_LOGI(TAG, "Selected WakeNet models: %s, %s", wakenet_model_name,
+                 wakenet_model_name_2 ? wakenet_model_name_2 : "none");
+        // Keep the phrase list in AFE slot order, excluding unselected models.
         wake_words_.clear();
         for (auto name : {afe_config->wakenet_model_name, afe_config->wakenet_model_name_2}) {
             if (name == nullptr) {
@@ -192,6 +222,11 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     afe_iface_ = esp_afe_handle_from_config(afe_config);
     if (afe_iface_ != nullptr) {
         afe_data_ = afe_iface_->create_from_config(afe_config);
+    }
+    const auto aec_nlp_level = afe_config->aec_nlp_level;
+    const char* ns_mode = "off";
+    if (afe_config->ns_init) {
+        ns_mode = afe_config->afe_ns_mode == AFE_NS_MODE_WEBRTC ? "WebRTC" : "NSNet";
     }
     afe_config_free(afe_config);
 
@@ -247,7 +282,8 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     const char* detector = wake_detector_ == WakeDetector::kWakeNet
                                ? "WakeNet"
                                : (wake_detector_ == WakeDetector::kMultiNet ? "MultiNet" : "none");
-    ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, NS: off, feed: %d, fetch: %d", detector,
+    ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, AEC NLP: %s, NS: %s, feed: %d, fetch: %d",
+             detector, aec_get_nlp_string(aec_nlp_level), ns_mode,
              afe_iface_->get_feed_chunksize(afe_data_), afe_iface_->get_fetch_chunksize(afe_data_));
     ESP_LOGI(TAG, "After AFE create: free=%u min=%u largest=%u",
              heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -473,13 +509,18 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
         return;
     }
 
-    int model_index = result->wakenet_model_index - 1;
-    if (model_index < 0 || model_index >= static_cast<int>(wake_words_.size())) {
-        ESP_LOGE(TAG, "Invalid WakeNet model index: %d", result->wakenet_model_index);
+#if defined(CONFIG_AFE_SINGLE_WAKENET_MODEL) && CONFIG_AFE_SINGLE_WAKENET_MODEL
+    // A single model can contain multiple phrases. ESP-SR numbers them from one.
+    const int index = result->wake_word_index;
+#else
+    const int index = result->wakenet_model_index;
+#endif
+    if (index < 1 || index > static_cast<int>(wake_words_.size())) {
+        ESP_LOGE(TAG, "Invalid WakeNet index: %d", index);
         return;
     }
 
-    last_detected_wake_word_ = wake_words_[model_index];
+    last_detected_wake_word_ = wake_words_[index - 1];
     xEventGroupClearBits(event_group_, kWakeWordEnabled);
     // UpdateActiveState marks the AFE controls dirty; the next loop iteration
     // of ProcessingTask disables WakeNet via ApplyAfeControls.
