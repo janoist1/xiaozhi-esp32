@@ -575,54 +575,54 @@ void AfeAudioEngine::EncodeWakeWordData() {
                 esp_opus_enc_open(&opus_enc_cfg, sizeof(esp_opus_enc_config_t), &encoder_handle);
             if (encoder_handle == nullptr) {
                 ESP_LOGE(TAG, "Failed to create wake-word encoder: %d", ret);
-                engine->wake_word_audio_cache_.Clear();
-                {
-                    std::lock_guard<std::mutex> lock(engine->wake_word_mutex_);
-                    engine->wake_word_opus_.emplace_back();
-                    engine->wake_word_cv_.notify_all();
-                }
-                vTaskDelete(nullptr);
-                return;
-            }
-
-            int frame_size = 0;
-            int outbuf_size = 0;
-            esp_opus_enc_get_frame_size(encoder_handle, &frame_size, &outbuf_size);
-            frame_size /= sizeof(int16_t);
-            int packets = 0;
-            std::vector<int16_t> input(frame_size);
-            esp_audio_enc_in_frame_t in = {};
-            esp_audio_enc_out_frame_t out = {};
-
-            const size_t cached_samples = engine->wake_word_audio_cache_.Size();
-            for (size_t offset = 0; offset + static_cast<size_t>(frame_size) <= cached_samples;
-                 offset += frame_size) {
-                if (engine->wake_word_audio_cache_.Read(offset, input.data(), frame_size) !=
-                    static_cast<size_t>(frame_size)) {
-                    break;
-                }
-                std::vector<uint8_t> opus_buf(outbuf_size);
-                in.buffer = reinterpret_cast<uint8_t*>(input.data());
-                in.len = frame_size * sizeof(int16_t);
-                out.buffer = opus_buf.data();
-                out.len = outbuf_size;
-                out.encoded_bytes = 0;
-                ret = esp_opus_enc_process(encoder_handle, &in, &out);
-                if (ret == ESP_AUDIO_ERR_OK) {
-                    std::lock_guard<std::mutex> lock(engine->wake_word_mutex_);
-                    engine->wake_word_opus_.emplace_back(opus_buf.data(),
-                                                         opus_buf.data() + out.encoded_bytes);
-                    engine->wake_word_cv_.notify_all();
-                    ++packets;
+            } else {
+                int frame_size = 0;
+                int outbuf_size = 0;
+                ret = esp_opus_enc_get_frame_size(encoder_handle, &frame_size, &outbuf_size);
+                frame_size /= static_cast<int>(sizeof(int16_t));
+                if (ret != ESP_AUDIO_ERR_OK || frame_size <= 0 || outbuf_size <= 0) {
+                    ESP_LOGE(TAG, "Invalid wake-word frame size: ret=%d, samples=%d, output=%d",
+                             ret, frame_size, outbuf_size);
                 } else {
-                    ESP_LOGE(TAG, "Failed to encode wake-word audio: %d", ret);
+                    int packets = 0;
+                    std::vector<int16_t> input(frame_size);
+                    esp_audio_enc_in_frame_t in = {};
+                    esp_audio_enc_out_frame_t out = {};
+
+                    const size_t cached_samples = engine->wake_word_audio_cache_.Size();
+                    for (size_t offset = 0;
+                         offset + static_cast<size_t>(frame_size) <= cached_samples;
+                         offset += frame_size) {
+                        if (engine->wake_word_audio_cache_.Read(offset, input.data(), frame_size) !=
+                            static_cast<size_t>(frame_size)) {
+                            break;
+                        }
+                        std::vector<uint8_t> opus_buf(outbuf_size);
+                        in.buffer = reinterpret_cast<uint8_t*>(input.data());
+                        in.len = frame_size * sizeof(int16_t);
+                        out.buffer = opus_buf.data();
+                        out.len = outbuf_size;
+                        out.encoded_bytes = 0;
+                        ret = esp_opus_enc_process(encoder_handle, &in, &out);
+                        if (ret == ESP_AUDIO_ERR_OK) {
+                            std::lock_guard<std::mutex> lock(engine->wake_word_mutex_);
+                            engine->wake_word_opus_.emplace_back(
+                                opus_buf.data(), opus_buf.data() + out.encoded_bytes);
+                            engine->wake_word_cv_.notify_all();
+                            ++packets;
+                        } else {
+                            ESP_LOGE(TAG, "Failed to encode wake-word audio: %d", ret);
+                        }
+                    }
+                    ESP_LOGI(TAG, "Encoded wake word into %d packets in %ld ms", packets,
+                             static_cast<long>((esp_timer_get_time() - start_time) / 1000));
                 }
             }
 
             engine->wake_word_audio_cache_.Clear();
-            esp_opus_enc_close(encoder_handle);
-            ESP_LOGI(TAG, "Encoded wake word into %d packets in %ld ms", packets,
-                     static_cast<long>((esp_timer_get_time() - start_time) / 1000));
+            if (encoder_handle != nullptr) {
+                esp_opus_enc_close(encoder_handle);
+            }
             {
                 std::lock_guard<std::mutex> lock(engine->wake_word_mutex_);
                 engine->wake_word_opus_.emplace_back();
