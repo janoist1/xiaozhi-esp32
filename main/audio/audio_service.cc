@@ -2,6 +2,7 @@
 #include "latency_trace.h"
 
 #include <esp_log.h>
+#include <algorithm>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
@@ -202,11 +203,18 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
         codec_->EnableInput(true);
     }
 
-    if (codec_->input_sample_rate() != sample_rate) {
-        data.resize(samples * codec_->input_sample_rate() / sample_rate * codec_->input_channels());
-        if (!codec_->InputData(data)) {
-            return false;
-        }
+    const int input_rate = codec_->input_sample_rate();
+    const int channels = codec_->input_channels();
+    const bool resample = input_rate != sample_rate;
+    auto& raw = resample ? input_scratch_ : data;
+    const int input_samples = resample ? samples * input_rate / sample_rate : samples;
+    // Some codecs report success on a short read. Keep the unread tail silent.
+    raw.assign(input_samples * channels, 0);
+    if (!codec_->InputData(raw)) {
+        return false;
+    }
+
+    if (resample) {
         std::lock_guard<std::mutex> lock(input_resampler_mutex_);
         auto should_log_error = [] {
             static int64_t next_log_time = 0;
@@ -219,12 +227,11 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
         };
         if (input_resampler_ == nullptr) {
             if (should_log_error()) {
-                ESP_LOGW(TAG, "No input resampler for %d to %d Hz", codec_->input_sample_rate(),
-                         sample_rate);
+                ESP_LOGW(TAG, "No input resampler for %d to %d Hz", input_rate, sample_rate);
             }
             return false;
         }
-        uint32_t in_sample_num = data.size() / codec_->input_channels();
+        uint32_t in_sample_num = raw.size() / channels;
         uint32_t output_samples = 0;
         auto ret = esp_ae_rate_cvt_get_max_out_sample_num(input_resampler_, in_sample_num,
                                                           &output_samples);
@@ -235,10 +242,10 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
             }
             return false;
         }
-        auto resampled = std::vector<int16_t>(output_samples * codec_->input_channels());
+        data.resize(output_samples * channels);
         uint32_t actual_output = output_samples;
-        ret = esp_ae_rate_cvt_process(input_resampler_, (esp_ae_sample_t)data.data(), in_sample_num,
-                                      (esp_ae_sample_t)resampled.data(), &actual_output);
+        ret = esp_ae_rate_cvt_process(input_resampler_, (esp_ae_sample_t)raw.data(), in_sample_num,
+                                      (esp_ae_sample_t)data.data(), &actual_output);
         if (ret != ESP_AE_ERR_OK || actual_output > output_samples) {
             if (should_log_error()) {
                 ESP_LOGW(TAG, "Input resampling failed: ret=%d, samples=%lu/%lu", ret,
@@ -246,13 +253,7 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
             }
             return false;
         }
-        resampled.resize(actual_output * codec_->input_channels());
-        data = std::move(resampled);
-    } else {
-        data.resize(samples * codec_->input_channels());
-        if (!codec_->InputData(data)) {
-            return false;
-        }
+        data.resize(actual_output * channels);
     }
 
     /* Update the last input time */
@@ -274,7 +275,17 @@ void AudioService::AudioInputTask() {
     constexpr EventBits_t kAudioInputActiveBits = AS_EVENT_AUDIO_TESTING_RUNNING |
                                                   AS_EVENT_WAKE_WORD_RUNNING |
                                                   AS_EVENT_AUDIO_PROCESSOR_RUNNING;
+    constexpr int kSampleRate = 16000;
+    constexpr int kEngineSamples = kSampleRate * 10 / 1000;
+    constexpr int kTestingSamples = kSampleRate * OPUS_FRAME_DURATION_MS / 1000;
+    if (codec_->input_sample_rate() != kSampleRate) {
+        constexpr int kMaxSamples = std::max(kEngineSamples, kTestingSamples);
+        const int raw_samples = kMaxSamples * codec_->input_sample_rate() / kSampleRate;
+        input_scratch_.reserve(raw_samples * codec_->input_channels());
+    }
 
+    // Both engines read the samples synchronously and leave the vector's storage here.
+    std::vector<int16_t> data;
     while (true) {
         EventBits_t bits = xEventGroupWaitBits(
             event_group_, kAudioInputActiveBits | AS_EVENT_AUDIO_INPUT_STOP_REQUEST, pdFALSE,
@@ -322,27 +333,24 @@ void AudioService::AudioInputTask() {
                 EnableAudioTesting(false);
                 continue;
             }
-            std::vector<int16_t> data;
-            int samples = OPUS_FRAME_DURATION_MS * 16000 / 1000;
-            if (ReadAudioData(data, 16000, samples)) {
+            if (ReadAudioData(data, kSampleRate, kTestingSamples)) {
                 // If input channels is 2, we need to fetch the left channel data
                 if (codec_->input_channels() == 2) {
                     auto mono_data = std::vector<int16_t>(data.size() / 2);
                     for (size_t i = 0, j = 0; i < mono_data.size(); ++i, j += 2) {
                         mono_data[i] = data[j];
                     }
-                    data = std::move(mono_data);
+                    PushTaskToEncodeQueue(kAudioTaskTypeEncodeToTestingQueue, std::move(mono_data));
+                } else {
+                    PushTaskToEncodeQueue(kAudioTaskTypeEncodeToTestingQueue, std::move(data));
                 }
-                PushTaskToEncodeQueue(kAudioTaskTypeEncodeToTestingQueue, std::move(data));
                 continue;
             }
         }
 
         /* Feed the selected audio engine */
         if (bits & (AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING)) {
-            int samples = 160;  // 10ms
-            std::vector<int16_t> data;
-            if (ReadAudioData(data, 16000, samples)) {
+            if (ReadAudioData(data, kSampleRate, kEngineSamples)) {
                 audio_engine_->Feed(std::move(data));
                 continue;
             }
