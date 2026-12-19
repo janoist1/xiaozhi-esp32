@@ -70,9 +70,13 @@ void CustomWakeWord::ParseWakenetModelConfig() {
                     cJSON* command_name = cJSON_GetObjectItem(command, "command");
                     cJSON* text = cJSON_GetObjectItem(command, "text");
                     cJSON* action = cJSON_GetObjectItem(command, "action");
+                    cJSON* phonemes = cJSON_GetObjectItem(command, "phonemes");
                     if (cJSON_IsString(command_name) && cJSON_IsString(text) && cJSON_IsString(action)) {
-                        commands_.push_back({command_name->valuestring, text->valuestring, action->valuestring});
-                        ESP_LOGI(TAG, "Command: %s, Text: %s, Action: %s", command_name->valuestring, text->valuestring, action->valuestring);
+                        commands_.push_back({command_name->valuestring, text->valuestring, action->valuestring,
+                                             cJSON_IsString(phonemes) ? phonemes->valuestring : ""});
+                        ESP_LOGI(TAG, "Command: %s, Text: %s, Action: %s, Phonemes: %s", command_name->valuestring,
+                                 text->valuestring, action->valuestring,
+                                 cJSON_IsString(phonemes) ? phonemes->valuestring : "-");
                     }
                 }
             }
@@ -102,7 +106,12 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
             const size_t first = phrase.find_first_not_of(' ');
             const size_t last = phrase.find_last_not_of(' ');
             if (first != std::string::npos) {
-                commands_.push_back({phrase.substr(first, last - first + 1), CONFIG_CUSTOM_WAKE_WORD_DISPLAY, "wake"});
+                // "text|PHONEMES" gives the MultiNet phonemes explicitly.
+                phrase = phrase.substr(first, last - first + 1);
+                const size_t bar = phrase.find('|');
+                std::string phonemes = bar == std::string::npos ? "" : phrase.substr(bar + 1);
+                if (bar != std::string::npos) phrase.resize(bar);
+                commands_.push_back({phrase, CONFIG_CUSTOM_WAKE_WORD_DISPLAY, "wake", phonemes});
             }
             start = end + 1;
         }
@@ -135,9 +144,18 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
     input_buffer_.reserve(multinet_->get_samp_chunksize(multinet_model_data_));
     esp_mn_commands_clear();
     for (int i = 0; i < commands_.size(); i++) {
-        esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        if (commands_[i].phonemes.empty()) {
+            esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        } else {
+            esp_mn_commands_phoneme_add(i + 1, commands_[i].command.c_str(), commands_[i].phonemes.c_str());
+        }
     }
-    esp_mn_commands_update();
+    esp_mn_error_t* mn_errors = esp_mn_commands_update();
+    if (mn_errors != nullptr) {
+        for (int i = 0; i < mn_errors->num; i++) {
+            ESP_LOGW(TAG, "MultiNet rejected command: %s", mn_errors->phrases[i]->string);
+        }
+    }
     
     multinet_->print_active_speech_commands(multinet_model_data_);
 #if CONFIG_SEND_WAKE_WORD_DATA
@@ -166,6 +184,12 @@ std::vector<std::string> CustomWakeWord::GetWakeWords() const {
 }
 
 void CustomWakeWord::Start() {
+    // Re-arm from a clean state: Stop() may have interrupted a partial detection.
+    std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+    input_buffer_.clear();
+    if (multinet_model_data_ != nullptr) {
+        multinet_->clean(multinet_model_data_);
+    }
     running_ = true;
 }
 

@@ -42,6 +42,7 @@ private:
         std::string command;
         std::string text;
         std::string action;
+        std::string phonemes;  // optional MultiNet phoneme string (esp-sr tool/multinet_g2p.py alphabet)
     };
 
     // multinet 相关成员变量

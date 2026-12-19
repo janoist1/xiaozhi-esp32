@@ -1036,6 +1036,8 @@ config CUSTOM_WAKE_WORD
         English MultiNet models take plain English words. Several spellings of
         one phrase can be given separated by ';' (e.g. "mick row bee;me crow bee");
         each becomes a MultiNet command with the same display text.
+        "text|PHONEMES" gives the MultiNet phonemes explicitly, in the alphabet
+        of esp-sr tool/multinet_g2p.py (e.g. "mikrobi|MmKRbBm" = M IY K R OW B IY).
 
 config WAKE_WORD_DISPLAY_NAME
     string "Wake word display name for the startup hint"

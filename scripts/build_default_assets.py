@@ -1074,12 +1074,16 @@ def main():
             "threshold": custom_wake_word_config['threshold'],
             # Several spellings of one phrase may be given separated by ';'.
             # MultiNet treats each as its own command; they share the display text.
+            # "text|PHONEMES" passes MultiNet phonemes explicitly (esp-sr tool/multinet_g2p.py alphabet).
             "commands": [
-                {
-                    "command": phrase.strip(),
-                    "text": custom_wake_word_config['display'],
-                    "action": "wake"
-                }
+                dict(
+                    {
+                        "command": phrase.split('|', 1)[0].strip(),
+                        "text": custom_wake_word_config['display'],
+                        "action": "wake",
+                    },
+                    **({"phonemes": phrase.split('|', 1)[1].strip()} if '|' in phrase else {})
+                )
                 for phrase in custom_wake_word_config['wake_word'].split(';')
                 if phrase.strip()
             ]
