@@ -14,12 +14,13 @@
 #include <cstdint>
 #include <vector>
 
-#include "protocol.h"
-#include "ota.h"
 #include "audio_service.h"
 #include "device_state.h"
 #include "device_state_machine.h"
+#include "fixed_queue.h"
 #include "notify/notify_player.h"
+#include "ota.h"
+#include "protocol.h"
 
 // Main event bits
 #define MAIN_EVENT_SCHEDULE             (1 << 0)
@@ -150,10 +151,25 @@ private:
 
     std::function<void(const std::string&)> mcp_broadcast_callback_;
 
+    // RX owns the stream boundaries. The main task commits the staged prefix.
+    enum class TtsState { Closed, Pending, Live };
+    struct TtsAdmission {
+        std::mutex mutex;
+        TtsState state = TtsState::Closed;
+        uint32_t epoch = 0;
+        bool sealed = false;
+        bool aborted = false;
+        FixedQueue<std::unique_ptr<AudioStreamPacket>, 4> staged;
+        size_t staged_bytes = 0;
+        uint32_t overflow_drops = 0;
+        uint32_t closed_drops = 0;
+
+        void ResetLocked(TtsState next, bool local_abort = false);
+    } tts_;
+
     bool has_server_time_ = false;
     bool startup_completed_ = false;
     bool pending_startup_wake_word_hint_ = false;
-    bool aborted_ = false;
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
@@ -175,6 +191,13 @@ private:
     void ContinueWakeWordInvoke(const std::string& wake_word);
     void StartListeningAudio();
     void ConfigureWakeWordForListening();
+    void HandleTtsStart();
+    void HandleTtsAudio(std::unique_ptr<AudioStreamPacket> packet, bool ordered);
+    void BeginTts(uint32_t epoch);
+    void HandleTtsStop();
+    bool IsTtsPending();
+    void InvalidateTts(bool aborted = false);
+    void ResetPlaybackAndSendAbort(AbortReason reason);
     void ShowStartupWakeWordHint();
     void HideStartupWakeWordHint();
     void StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles);
