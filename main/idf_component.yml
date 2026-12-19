@@ -41,6 +41,18 @@ dependencies:
   espressif/led_strip: ~3.0.3
   espressif/esp_codec_dev: ~1.6.2
   espressif/esp-sr: ==2.4.7
+  espressif/esp-tflite-micro:
+    version: "^1.4.4"
+    require: private
+    rules:
+    - if: target in [esp32s3, esp32p4, esp32s31] && $CONFIG{USE_MICRO_WAKE_WORD} == True
+  esp-micro-speech-features:
+    # Apache-2.0 microfrontend port (kahrendt), pinned.
+    git: https://github.com/kahrendt/ESPMicroSpeechFeatures.git
+    version: 351c4c69530f5a802da5433581c4863afadf0a00
+    require: private
+    rules:
+    - if: target in [esp32s3, esp32p4, esp32s31] && $CONFIG{USE_MICRO_WAKE_WORD} == True
   espressif/button: ~4.2.1
   espressif/knob: ^1.1.0
   esphome/esp-hub75:
