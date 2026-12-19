@@ -1,4 +1,6 @@
 #include "audio_service.h"
+#include "latency_trace.h"
+
 #include <esp_log.h>
 #include <cstring>
 
@@ -94,6 +96,7 @@ void AudioService::Initialize(AudioCodec* codec) {
         }
     });
     audio_engine_->OnWakeWordDetected([this](const std::string& wake_word) {
+        LatencyTrace::CaptureWake();
         xEventGroupClearBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
         if (callbacks_.on_wake_word_detected) {
             callbacks_.on_wake_word_detected(wake_word);
@@ -377,6 +380,7 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
+        LatencyTrace::Mark(LatencyTrace::kFirstPcmToCodec);
         codec_->OutputData(task.pcm);
 
         /* Update the last output time */
