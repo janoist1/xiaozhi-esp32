@@ -1126,6 +1126,39 @@ config AFE_NS_WEBRTC
     help
         Use WebRTC noise suppression without an NSNet model.
 
+config AFE_LINEAR_GAIN_X10
+    int "AFE output gain (x10, 10 = 1.0)"
+    default 10
+    range 1 100
+    depends on USE_AUDIO_PROCESSOR
+    help
+        Linear gain applied to the AFE output, in tenths (30 = 3.0, about +9.5 dB).
+        Affects the uplink audio sent to the server, the wake-word audio upload
+        and the custom (MultiNet) wake word input. WakeNet runs before this gain.
+        Raise it when the microphone is quiet and the codec PGA is already at
+        maximum; too much gain clips loud speech.
+
+config AFE_AGC_WEBRTC
+    bool "Enable WebRTC AGC on the AFE output"
+    default n
+    depends on USE_AUDIO_PROCESSOR
+    help
+        Automatic gain control applied after the linear gain.
+
+config AFE_AGC_COMPRESSION_GAIN_DB
+    int "AGC compression gain (dB)"
+    default 9
+    range 0 90
+    depends on AFE_AGC_WEBRTC
+
+config AFE_AGC_TARGET_LEVEL_DBFS
+    int "AGC target level (-dBFS)"
+    default 3
+    range 0 31
+    depends on AFE_AGC_WEBRTC
+    help
+        Target envelope level; 3 means -3 dBFS.
+
 config USE_DEVICE_AEC
     bool "Enable Device-Side AEC"
     default n

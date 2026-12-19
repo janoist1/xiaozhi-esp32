@@ -212,7 +212,19 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             }
         }
     }
+#ifdef CONFIG_AFE_LINEAR_GAIN_X10
+    // Scales only the AFE output (uplink audio, wake-word upload, MultiNet input).
+    // WakeNet runs inside the AFE before this gain and is not affected.
+    afe_config->afe_linear_gain = CONFIG_AFE_LINEAR_GAIN_X10 / 10.0f;
+#endif
+#if CONFIG_AFE_AGC_WEBRTC
+    afe_config->agc_init = true;
+    afe_config->agc_mode = AFE_AGC_MODE_WEBRTC;
+    afe_config->agc_compression_gain_db = CONFIG_AFE_AGC_COMPRESSION_GAIN_DB;
+    afe_config->agc_target_level_dbfs = CONFIG_AFE_AGC_TARGET_LEVEL_DBFS;
+#else
     afe_config->agc_init = false;
+#endif
     afe_config->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
 
     ESP_LOGI(TAG, "Before AFE create: free=%u min=%u largest=%u",
@@ -224,6 +236,8 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         afe_data_ = afe_iface_->create_from_config(afe_config);
     }
     const auto aec_nlp_level = afe_config->aec_nlp_level;
+    const float linear_gain = afe_config->afe_linear_gain;
+    const bool agc = afe_config->agc_init;
     const char* ns_mode = "off";
     if (afe_config->ns_init) {
         ns_mode = afe_config->afe_ns_mode == AFE_NS_MODE_WEBRTC ? "WebRTC" : "NSNet";
@@ -282,8 +296,8 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     const char* detector = wake_detector_ == WakeDetector::kWakeNet
                                ? "WakeNet"
                                : (wake_detector_ == WakeDetector::kMultiNet ? "MultiNet" : "none");
-    ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, AEC NLP: %s, NS: %s, feed: %d, fetch: %d",
-             detector, aec_get_nlp_string(aec_nlp_level), ns_mode,
+    ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, AEC NLP: %s, NS: %s, gain: %.1f, AGC: %s, feed: %d, fetch: %d",
+             detector, aec_get_nlp_string(aec_nlp_level), ns_mode, linear_gain, agc ? "WebRTC" : "off",
              afe_iface_->get_feed_chunksize(afe_data_), afe_iface_->get_fetch_chunksize(afe_data_));
     ESP_LOGI(TAG, "After AFE create: free=%u min=%u largest=%u",
              heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
