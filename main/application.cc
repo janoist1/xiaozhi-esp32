@@ -871,6 +871,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
         if (!protocol_->OpenAudioChannel()) {
             // Return to idle so the device is not stuck in the connecting
             // state (not every failure path reports a network error)
+            board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
             SetDeviceState(kDeviceStateIdle);
             return;
         }
@@ -1008,6 +1009,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
             // Return to idle so the device is not stuck in the connecting
             // state (not every failure path reports a network error), and
             // wake word detection is re-enabled by the idle state handler.
+            board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
             SetDeviceState(kDeviceStateIdle);
             return;
         }
