@@ -1072,12 +1072,16 @@ def main():
             "language": language,
             "duration": 3000,  # Default duration in ms
             "threshold": custom_wake_word_config['threshold'],
+            # Several spellings of one phrase may be given separated by ';'.
+            # MultiNet treats each as its own command; they share the display text.
             "commands": [
                 {
-                    "command": custom_wake_word_config['wake_word'],
+                    "command": phrase.strip(),
                     "text": custom_wake_word_config['display'],
                     "action": "wake"
                 }
+                for phrase in custom_wake_word_config['wake_word'].split(';')
+                if phrase.strip()
             ]
         }
         print(f"  custom wake word: {custom_wake_word_config['wake_word']} ({custom_wake_word_config['display']})")

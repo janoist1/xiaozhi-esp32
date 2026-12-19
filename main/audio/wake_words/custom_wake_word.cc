@@ -92,7 +92,20 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
         owns_models_ = models_ != nullptr;
 #ifdef CONFIG_CUSTOM_WAKE_WORD
         threshold_ = CONFIG_CUSTOM_WAKE_WORD_THRESHOLD / 100.0f;
-        commands_.push_back({CONFIG_CUSTOM_WAKE_WORD, CONFIG_CUSTOM_WAKE_WORD_DISPLAY, "wake"});
+        // Several spellings of one phrase may be given separated by ';'.
+        std::string phrases = CONFIG_CUSTOM_WAKE_WORD;
+        size_t start = 0;
+        while (start <= phrases.size()) {
+            size_t end = phrases.find(';', start);
+            if (end == std::string::npos) end = phrases.size();
+            std::string phrase = phrases.substr(start, end - start);
+            const size_t first = phrase.find_first_not_of(' ');
+            const size_t last = phrase.find_last_not_of(' ');
+            if (first != std::string::npos) {
+                commands_.push_back({phrase.substr(first, last - first + 1), CONFIG_CUSTOM_WAKE_WORD_DISPLAY, "wake"});
+            }
+            start = end + 1;
+        }
 #endif
     } else {
         models_ = models_list;
