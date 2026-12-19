@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 
@@ -485,9 +486,9 @@ void Application::CheckAssetsVersion() {
 }
 
 void Application::CheckNewVersion() {
-    const int MAX_RETRY = 10;
-    int retry_count = 0;
-    int retry_delay = 10;  // Initial retry delay in seconds
+    constexpr std::array kRetryDelaysSeconds = {2, 5};
+    constexpr int kMaxAttempts = kRetryDelaysSeconds.size() + 1;
+    int failed_attempts = 0;
 
     auto& board = Board::GetInstance();
     while (true) {
@@ -496,12 +497,12 @@ void Application::CheckNewVersion() {
 
         auto check = ota_->CheckVersion();
         if (!check) {
-            retry_count++;
-            if (retry_count >= MAX_RETRY) {
-                ESP_LOGE(TAG, "Too many retries, exit version check");
+            if (++failed_attempts >= kMaxAttempts) {
+                ESP_LOGE(TAG, "Version check failed after %d attempts", kMaxAttempts);
                 return;
             }
 
+            const int retry_delay = kRetryDelaysSeconds[failed_attempts - 1];
             const auto& err = check.error();
             char error_message[160];
             int error_message_length =
@@ -522,18 +523,16 @@ void Application::CheckNewVersion() {
             Alert(Lang::Strings::ERROR, buffer, "cloud_off", Lang::Sounds::OGG_EXCLAMATION);
 
             ESP_LOGW(TAG, "Check new version failed, retry in %d seconds (%d/%d)", retry_delay,
-                     retry_count, MAX_RETRY);
+                     failed_attempts, kMaxAttempts);
             for (int i = 0; i < retry_delay; i++) {
                 vTaskDelay(pdMS_TO_TICKS(1000));
                 if (GetDeviceState() == kDeviceStateIdle) {
                     break;
                 }
             }
-            retry_delay *= 2;  // Double the retry delay
             continue;
         }
-        retry_count = 0;
-        retry_delay = 10;  // Reset retry delay
+        failed_attempts = 0;
 
         if (ota_->HasNewVersion()) {
             if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
@@ -580,14 +579,26 @@ void Application::InitializeProtocol() {
 
     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
 
-    bool ordered_audio = false;
+    bool use_websocket = false;
+    const char* config_source;
     if (ota_->HasMqttConfig()) {
-        protocol_ = std::make_unique<MqttProtocol>();
+        config_source = "fresh OTA (mqtt)";
     } else if (ota_->HasWebsocketConfig()) {
-        protocol_ = std::make_unique<WebsocketProtocol>();
-        ordered_audio = true;
+        config_source = "fresh OTA (websocket)";
+        use_websocket = true;
+    } else if (!Settings("websocket").GetString("url").empty()) {
+        config_source = "saved websocket";
+        use_websocket = true;
+    } else if (!Settings("mqtt").GetString("endpoint").empty()) {
+        config_source = "saved mqtt";
     } else {
-        ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
+        config_source = "default mqtt";
+    }
+    ESP_LOGI(TAG, "Protocol config source: %s", config_source);
+
+    if (use_websocket) {
+        protocol_ = std::make_unique<WebsocketProtocol>();
+    } else {
         protocol_ = std::make_unique<MqttProtocol>();
     }
 
@@ -599,6 +610,7 @@ void Application::InitializeProtocol() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_ERROR);
     });
 
+    const bool ordered_audio = use_websocket;
     protocol_->OnIncomingAudio([this, ordered_audio](std::unique_ptr<AudioStreamPacket> packet) {
         HandleTtsAudio(std::move(packet), ordered_audio);
     });

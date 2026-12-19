@@ -121,6 +121,10 @@ std::unique_ptr<Http> Ota::SetupHttp() {
 
 // Device-facing OTA contract: docs/ota.md.
 NetworkResult<> Ota::CheckVersion() {
+    // A failed check after activation must not reuse an earlier response's protocol flags.
+    has_mqtt_config_ = false;
+    has_websocket_config_ = false;
+
     auto& board = Board::GetInstance();
     auto app_desc = esp_app_get_description();
 
@@ -135,6 +139,7 @@ NetworkResult<> Ota::CheckVersion() {
     }
 
     auto http = SetupHttp();
+    http->SetTimeout(8000);
 
     std::string data = board.GetSystemInfoJson();
     const auto root_start = data.find_first_not_of(" \r\n\t");
@@ -210,7 +215,6 @@ NetworkResult<> Ota::CheckVersion() {
         }
     }
 
-    has_mqtt_config_ = false;
     cJSON *mqtt = cJSON_GetObjectItem(root, "mqtt");
     if (cJSON_IsObject(mqtt)) {
         Settings settings("mqtt", true);
@@ -231,12 +235,20 @@ NetworkResult<> Ota::CheckVersion() {
         ESP_LOGI(TAG, "No mqtt section found !");
     }
 
-    has_websocket_config_ = false;
-    cJSON *websocket = cJSON_GetObjectItem(root, "websocket");
-    if (cJSON_IsObject(websocket)) {
+    cJSON* websocket = cJSON_GetObjectItem(root, "websocket");
+    const cJSON* websocket_url = cJSON_GetObjectItemCaseSensitive(websocket, "url");
+    if (!cJSON_IsObject(websocket)) {
+        ESP_LOGI(TAG, "No websocket section found!");
+    } else if (!cJSON_IsString(websocket_url) || websocket_url->valuestring[0] == '\0') {
+        ESP_LOGW(TAG, "Ignoring websocket config without a non-empty url, keeping saved settings");
+    } else {
         Settings settings("websocket", true);
-        cJSON *item = NULL;
-        cJSON_ArrayForEach(item, websocket) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach (item, websocket) {
+            // Only persist the validated URL, even if the response contains duplicate keys.
+            if (item != websocket_url && strcmp(item->string, "url") == 0) {
+                continue;
+            }
             if (cJSON_IsString(item)) {
                 if (settings.GetString(item->string) != item->valuestring) {
                     settings.SetString(item->string, item->valuestring);
@@ -248,8 +260,6 @@ NetworkResult<> Ota::CheckVersion() {
             }
         }
         has_websocket_config_ = true;
-    } else {
-        ESP_LOGI(TAG, "No websocket section found!");
     }
 
     has_server_time_ = false;
