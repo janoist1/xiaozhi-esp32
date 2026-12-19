@@ -596,7 +596,10 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        if (GetDeviceState() == kDeviceStateSpeaking &&
+        // Keep the abort check and nonblocking enqueue together. Otherwise a receive
+        // task could resume after ResetDecoder() and queue audio from the old reply.
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!aborted_ && GetDeviceState() == kDeviceStateSpeaking &&
             audio_service_.PushPacketToDecodeQueue(std::move(packet))) {
             LatencyTrace::Mark(LatencyTrace::kFirstDownlinkPacket);
         }
@@ -669,7 +672,10 @@ void Application::InitializeProtocol() {
             if (strcmp(state->valuestring, "start") == 0) {
                 LatencyTrace::Mark(LatencyTrace::kTtsStartReceived);
                 Schedule([this]() {
-                    aborted_ = false;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        aborted_ = false;
+                    }
                     SetDeviceState(kDeviceStateSpeaking);
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
@@ -979,7 +985,6 @@ void Application::HandleWakeWordDetectedEvent() {
         if (state == kDeviceStateListening) {
             protocol_->SendStartListening(GetDefaultListeningMode());
             LatencyTrace::Mark(LatencyTrace::kListenStartSent);
-            audio_service_.ResetDecoder();
             audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);
             // Re-enable wake word detection as it was stopped by the detection itself
             audio_service_.EnableWakeWordDetection(true);
@@ -1098,13 +1103,13 @@ void Application::HandleStateChangedEvent() {
 
             // Make sure the audio processor is running
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
-                // For auto mode, wait for the playback queue to drain before enabling
-                // voice processing. This prevents audio truncation when STOP arrives
-                // late due to network jitter. Instead of blocking the main loop here,
-                // defer the start until MAIN_EVENT_PLAYBACK_DRAINED arrives.
-                if (listening_mode_ == kListeningModeAutoStop && !audio_service_.IsPlaybackIdle()) {
-                    pending_listening_start_ = true;
-                } else {
+                // Drain normal replies on MAIN_EVENT_PLAYBACK_DRAINED. A local abort
+                // can start listening even while a canceled block is still in flight.
+                if (listening_mode_ == kListeningModeAutoStop) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    pending_listening_start_ = !aborted_ && !audio_service_.IsPlaybackIdle();
+                }
+                if (!pending_listening_start_) {
                     StartListeningAudio();
                 }
             } else {
@@ -1323,7 +1328,11 @@ void Application::Schedule(std::function<void()>&& callback) {
 
 void Application::AbortSpeaking(AbortReason reason) {
     ESP_LOGI(TAG, "Abort speaking");
-    aborted_ = true;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        aborted_ = true;
+    }
+    audio_service_.ResetDecoder();
     if (protocol_) {
         protocol_->SendAbortSpeaking(reason);
     }
