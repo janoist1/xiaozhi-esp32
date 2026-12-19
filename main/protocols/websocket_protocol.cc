@@ -169,9 +169,15 @@ bool WebsocketProtocol::OpenAudioChannel() {
         });
     });
 
+    // Only report a close if the hello path cleared WEBSOCKET_PROTOCOL_OPENING_EVENT first.
+    // The caller returns to idle on failed opens, including disconnects during reset().
+    xEventGroupSetBits(event_group_handle_, WEBSOCKET_PROTOCOL_OPENING_EVENT);
     websocket_->OnDisconnected([this]() {
         ESP_LOGI(TAG, "Websocket disconnected");
-        xEventGroupSetBits(event_group_handle_, WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT);
+        if (xEventGroupClearBits(event_group_handle_, WEBSOCKET_PROTOCOL_OPENING_EVENT) & WEBSOCKET_PROTOCOL_OPENING_EVENT) {
+            xEventGroupSetBits(event_group_handle_, WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT);
+            return;
+        }
         if (on_audio_channel_closed_ != nullptr) {
             on_audio_channel_closed_();
         }
@@ -186,18 +192,25 @@ bool WebsocketProtocol::OpenAudioChannel() {
         ESP_LOGE(TAG, "Failed to connect to websocket server: %s",
                  connected.error().ToString().c_str());
         SetError(Lang::Strings::SERVER_NOT_CONNECTED, url);
+        websocket_.reset();
         return false;
     }
 
     // Send hello message to describe the client
     auto message = GetHelloMessage();
     if (!SendText(message)) {
+        websocket_.reset();
         return false;
     }
 
     // Wait for server hello
     EventBits_t bits = xEventGroupWaitBits(event_group_handle_, kHelloWaitBits, pdTRUE, pdFALSE,
                                            pdMS_TO_TICKS(10000));
+    if ((bits & WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT) &&
+        !(xEventGroupClearBits(event_group_handle_, WEBSOCKET_PROTOCOL_OPENING_EVENT) & WEBSOCKET_PROTOCOL_OPENING_EVENT)) {
+        // Disconnected before we could accept the hello.
+        bits = WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT;
+    }
     if (!(bits & WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT)) {
         if (bits & WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT) {
             ESP_LOGE(TAG, "Websocket disconnected while waiting for server hello");
@@ -205,6 +218,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
             ESP_LOGE(TAG, "Failed to receive server hello");
         }
         SetError(Lang::Strings::SERVER_TIMEOUT);
+        websocket_.reset();
         return false;
     }
 

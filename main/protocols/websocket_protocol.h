@@ -10,6 +10,7 @@
 
 #define WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT (1 << 0)
 #define WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT (1 << 1)
+#define WEBSOCKET_PROTOCOL_OPENING_EVENT (1 << 2)
 
 class WebsocketProtocol : public Protocol {
 public:
