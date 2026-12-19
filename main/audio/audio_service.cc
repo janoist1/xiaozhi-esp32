@@ -273,7 +273,8 @@ void AudioService::AudioInputTask() {
             }
         }
 
-        if (audio_input_need_warmup_.exchange(false)) {
+        // Pausing an active input after wake word detection can overrun RX DMA.
+        if (audio_input_need_warmup_.exchange(false) && !codec_->input_enabled()) {
             vTaskDelay(pdMS_TO_TICKS(120));
             continue;
         }
