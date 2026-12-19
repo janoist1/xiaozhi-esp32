@@ -242,7 +242,6 @@ void Application::Run() {
             // drained, so it is now safe to enable voice processing.
             if (pending_listening_start_ && GetDeviceState() == kDeviceStateListening &&
                 audio_service_.IsPlaybackIdle()) {
-                pending_listening_start_ = false;
                 StartListeningAudio();
             }
         }
@@ -580,19 +579,19 @@ void Application::InitializeProtocol() {
     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
 
     bool use_websocket = false;
-    const char* config_source;
+    const char* config_source = "default mqtt";
     if (ota_->HasMqttConfig()) {
         config_source = "fresh OTA (mqtt)";
     } else if (ota_->HasWebsocketConfig()) {
         config_source = "fresh OTA (websocket)";
         use_websocket = true;
+    } else if (ota_->LastCheckSucceeded()) {
+        ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
     } else if (!Settings("websocket").GetString("url").empty()) {
         config_source = "saved websocket";
         use_websocket = true;
     } else if (!Settings("mqtt").GetString("endpoint").empty()) {
         config_source = "saved mqtt";
-    } else {
-        config_source = "default mqtt";
     }
     ESP_LOGI(TAG, "Protocol config source: %s", config_source);
 
@@ -838,6 +837,7 @@ void Application::HandleToggleChatEvent() {
 
     if (state == kDeviceStateNotifying) {
         StopNotification();
+        InvalidateTts();
         state = kDeviceStateIdle;
     }
 
@@ -861,6 +861,9 @@ void Application::HandleToggleChatEvent() {
 
     if (state == kDeviceStateSpeaking || IsTtsPending()) {
         AbortSpeaking(kAbortReasonNone);
+        if (state == kDeviceStateListening) {
+            StartListeningAudio();
+        }
     } else if (state == kDeviceStateIdle) {
         LatencyTrace::Begin(LatencyTrace::kButtonPressed);
         ListeningMode mode = GetDefaultListeningMode();
@@ -928,6 +931,10 @@ void Application::HandleStartListeningEvent() {
         LatencyTrace::Begin(LatencyTrace::kButtonPressed);
         AbortSpeaking(kAbortReasonNone);
         SetListeningMode(kListeningModeManualStop);
+        if (state == kDeviceStateListening) {
+            // A same-state transition won't trigger HandleStateChangedEvent.
+            StartListeningAudio();
+        }
     } else if (state == kDeviceStateIdle) {
         LatencyTrace::Begin(LatencyTrace::kButtonPressed);
         if (!protocol_->IsAudioChannelOpened()) {
@@ -1102,11 +1109,9 @@ void Application::HandleStateChangedEvent() {
 
             // Make sure the audio processor is running
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
-                // Drain normal replies on MAIN_EVENT_PLAYBACK_DRAINED. A local abort
-                // can start listening even while a canceled block is still in flight.
+                // Wait for playback to drain, including sounds queued after a local abort.
                 if (listening_mode_ == kListeningModeAutoStop) {
-                    std::lock_guard<std::mutex> lock(tts_.mutex);
-                    pending_listening_start_ = !tts_.aborted && !audio_service_.IsPlaybackIdle();
+                    pending_listening_start_ = !audio_service_.IsPlaybackIdle();
                 }
                 if (!pending_listening_start_) {
                     StartListeningAudio();
@@ -1214,11 +1219,12 @@ void Application::HideStartupWakeWordHint() {
 }
 
 void Application::StartListeningAudio() {
-    // Runs in the main loop, either directly from HandleStateChangedEvent or
-    // deferred via MAIN_EVENT_PLAYBACK_DRAINED once the playback queue drains.
     if (GetDeviceState() != kDeviceStateListening) {
         return;
     }
+
+    // An immediate restart also consumes any deferred start waiting for playback to drain.
+    pending_listening_start_ = false;
 
     // Send the start listening command
     protocol_->SendStartListening(listening_mode_);

@@ -25,6 +25,7 @@ public:
     ~Ota();
 
     NetworkResult<> CheckVersion();
+    bool LastCheckSucceeded() const { return last_check_succeeded_; }
     esp_err_t Activate();
     bool HasActivationChallenge() { return has_activation_challenge_; }
     bool HasNewVersion() { return has_new_version_; }
@@ -46,6 +47,7 @@ public:
 private:
     std::string activation_message_;
     std::string activation_code_;
+    bool last_check_succeeded_ = false;
     bool has_new_version_ = false;
     bool has_mqtt_config_ = false;
     bool has_websocket_config_ = false;

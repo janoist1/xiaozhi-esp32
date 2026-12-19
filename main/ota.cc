@@ -122,6 +122,7 @@ std::unique_ptr<Http> Ota::SetupHttp() {
 // Device-facing OTA contract: docs/ota.md.
 NetworkResult<> Ota::CheckVersion() {
     // A failed check after activation must not reuse an earlier response's protocol flags.
+    last_check_succeeded_ = false;
     has_mqtt_config_ = false;
     has_websocket_config_ = false;
 
@@ -239,8 +240,8 @@ NetworkResult<> Ota::CheckVersion() {
     const cJSON* websocket_url = cJSON_GetObjectItemCaseSensitive(websocket, "url");
     if (!cJSON_IsObject(websocket)) {
         ESP_LOGI(TAG, "No websocket section found!");
-    } else if (!cJSON_IsString(websocket_url) || websocket_url->valuestring[0] == '\0') {
-        ESP_LOGW(TAG, "Ignoring websocket config without a non-empty url, keeping saved settings");
+    } else if (!cJSON_IsString(websocket_url)) {
+        ESP_LOGW(TAG, "Ignoring websocket config without a string url, keeping saved settings");
     } else {
         Settings settings("websocket", true);
         cJSON* item = nullptr;
@@ -259,7 +260,8 @@ NetworkResult<> Ota::CheckVersion() {
                 }
             }
         }
-        has_websocket_config_ = true;
+        // An explicit empty string clears the saved URL but provides no endpoint to use.
+        has_websocket_config_ = websocket_url->valuestring[0] != '\0';
     }
 
     has_server_time_ = false;
@@ -318,6 +320,7 @@ NetworkResult<> Ota::CheckVersion() {
     }
 
     cJSON_Delete(root);
+    last_check_succeeded_ = true;
     return {};
 }
 
