@@ -171,10 +171,15 @@ bool WebsocketProtocol::OpenAudioChannel() {
 
     websocket_->OnDisconnected([this]() {
         ESP_LOGI(TAG, "Websocket disconnected");
+        xEventGroupSetBits(event_group_handle_, WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT);
         if (on_audio_channel_closed_ != nullptr) {
             on_audio_channel_closed_();
         }
     });
+
+    constexpr EventBits_t kHelloWaitBits =
+        WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT | WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT;
+    xEventGroupClearBits(event_group_handle_, kHelloWaitBits);
 
     ESP_LOGI(TAG, "Connecting to websocket server: %s with version: %d", url.c_str(), version_);
     if (auto connected = websocket_->Connect(url.c_str()); !connected) {
@@ -191,11 +196,14 @@ bool WebsocketProtocol::OpenAudioChannel() {
     }
 
     // Wait for server hello
-    EventBits_t bits =
-        xEventGroupWaitBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT, pdTRUE,
-                            pdFALSE, pdMS_TO_TICKS(10000));
+    EventBits_t bits = xEventGroupWaitBits(event_group_handle_, kHelloWaitBits, pdTRUE, pdFALSE,
+                                           pdMS_TO_TICKS(10000));
     if (!(bits & WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT)) {
-        ESP_LOGE(TAG, "Failed to receive server hello");
+        if (bits & WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT) {
+            ESP_LOGE(TAG, "Websocket disconnected while waiting for server hello");
+        } else {
+            ESP_LOGE(TAG, "Failed to receive server hello");
+        }
         SetError(Lang::Strings::SERVER_TIMEOUT);
         return false;
     }

@@ -9,6 +9,7 @@
 #include <freertos/event_groups.h>
 
 #define WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT (1 << 0)
+#define WEBSOCKET_PROTOCOL_DISCONNECTED_EVENT (1 << 1)
 
 class WebsocketProtocol : public Protocol {
 public:
