@@ -420,6 +420,13 @@ void EspVideo::ConfigureOrientation(SensorOrientationCallback callback) {
 }
 
 EspVideo::~EspVideo() {
+    if (encoder_thread_.joinable()) {
+        encoder_thread_.join();
+    }
+    if (frame_.data) {
+        heap_caps_free(frame_.data);
+        frame_.data = nullptr;
+    }
     if (streaming_on_ && video_fd_ >= 0) {
         int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         ioctl(video_fd_, VIDIOC_STREAMOFF, &type);
