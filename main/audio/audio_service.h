@@ -180,6 +180,9 @@ private:
     EventGroupHandle_t event_group_;
 
     // Audio encode / decode
+    // Keep the task handles live during a stack scan without holding audio_queue_mutex_.
+    std::mutex task_handles_mutex_;
+    int64_t next_stack_log_time_us_ = 0;
     TaskHandle_t audio_input_task_handle_ = nullptr;
     TaskHandle_t audio_output_task_handle_ = nullptr;
     TaskHandle_t opus_codec_task_handle_ = nullptr;
@@ -220,6 +223,7 @@ private:
     void AudioInputTask();
     void AudioOutputTask();
     void OpusCodecTask();
+    void LogStackHighWaterMarks();
     void PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm);
     bool InitializeAudioEngine();
     void SetDecodeSampleRate(int sample_rate, int frame_duration);

@@ -1148,6 +1148,26 @@ config USE_SERVER_AEC
     help
         To work perperly, server-side AEC requires server support
 
+config AUDIO_OPUS_TASK_STACK_SIZE
+    int "Opus codec task stack size (bytes)"
+    depends on SPIRAM
+    default 24576
+    range 8192 32768
+    help
+        Stack size for both internal RAM and PSRAM. Check the stack high-water
+        mark under load before reducing the default.
+
+config AUDIO_OPUS_TASK_STACK_IN_PSRAM
+    bool "Place the Opus codec task stack in PSRAM"
+    depends on SPIRAM && FREERTOS_SUPPORT_STATIC_ALLOCATION && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    default n
+    help
+        Save internal RAM at the cost of some extra CPU time. The Opus task
+        and its callbacks must never access flash or NVS, including through
+        Settings, partition APIs or file I/O. PSRAM is inaccessible while
+        the flash cache is disabled. If allocation fails, the task falls
+        back to an internal RAM stack of the same size.
+
 config USE_AUDIO_DEBUGGER
     bool "Enable Audio Debugger"
     default n

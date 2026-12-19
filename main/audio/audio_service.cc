@@ -5,6 +5,11 @@
 #include <algorithm>
 #include <cstring>
 
+#if CONFIG_AUDIO_OPUS_TASK_STACK_IN_PSRAM
+#include <esp_heap_caps.h>
+#include <freertos/idf_additions.h>
+#endif
+
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
     (esp_ae_rate_cvt_cfg_t) {                                                                \
         .src_rate = (uint32_t)(_src_rate), .dest_rate = (uint32_t)(_dest_rate),              \
@@ -119,6 +124,7 @@ void AudioService::Initialize(AudioCodec* codec) {
 }
 
 void AudioService::Start() {
+    std::lock_guard<std::mutex> lock(task_handles_mutex_);
     service_stopped_.store(false);
     xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING |
                                            AS_EVENT_AUDIO_PROCESSOR_RUNNING |
@@ -165,18 +171,43 @@ void AudioService::Start() {
 #endif
 
     /* Start the opus codec task */
-    xTaskCreate(
-        [](void* arg) {
-            AudioService* audio_service = (AudioService*)arg;
-            audio_service->OpusCodecTask();
-            vTaskDelete(NULL);
-        },
-        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
+#ifdef CONFIG_AUDIO_OPUS_TASK_STACK_SIZE
+    constexpr uint32_t kOpusStackSize = CONFIG_AUDIO_OPUS_TASK_STACK_SIZE;
+#else
+    constexpr uint32_t kOpusStackSize = 24576;  // Targets without PSRAM
+#endif
+#if CONFIG_AUDIO_OPUS_TASK_STACK_IN_PSRAM
+    const auto psram_task = [](void* arg) {
+        static_cast<AudioService*>(arg)->OpusCodecTask();
+        vTaskDeleteWithCaps(nullptr);
+    };
+    if (xTaskCreateWithCaps(psram_task, "opus_codec", kOpusStackSize, this, 2,
+                            &opus_codec_task_handle_,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+        return;
+    }
+    ESP_LOGE(TAG, "Failed to create opus_codec with a PSRAM stack, retrying in internal RAM");
+#endif
+    const auto internal_task = [](void* arg) {
+        static_cast<AudioService*>(arg)->OpusCodecTask();
+        vTaskDelete(nullptr);
+    };
+    if (xTaskCreate(internal_task, "opus_codec", kOpusStackSize, this, 2,
+                    &opus_codec_task_handle_) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create opus_codec with an internal RAM stack");
+    }
 }
 
 void AudioService::Stop() {
     esp_timer_stop(audio_power_timer_);
-    service_stopped_.store(true);
+    {
+        // Once stopped, each worker can delete itself and invalidate its handle.
+        std::lock_guard<std::mutex> lock(task_handles_mutex_);
+        service_stopped_.store(true);
+        audio_input_task_handle_ = nullptr;
+        audio_output_task_handle_ = nullptr;
+        opus_codec_task_handle_ = nullptr;
+    }
     xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING |
                                          AS_EVENT_AUDIO_PROCESSOR_RUNNING);
 
@@ -417,6 +448,7 @@ void AudioService::AudioOutputTask() {
 
         if (notify_drained && callbacks_.on_playback_drained) {
             callbacks_.on_playback_drained();
+            LogStackHighWaterMarks();
         }
     }
 
@@ -533,6 +565,7 @@ void AudioService::OpusCodecTask() {
             lock.unlock();
             if (notify_drained && callbacks_.on_playback_drained) {
                 callbacks_.on_playback_drained();
+                LogStackHighWaterMarks();
             }
             lock.lock();
         }
@@ -626,12 +659,11 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
         esp_ae_rate_cvt_close(output_resampler_);
         output_resampler_ = nullptr;
     }
-    auto codec = Board::GetInstance().GetAudioCodec();
-    if (decoder_sample_rate_ != codec->output_sample_rate()) {
-        ESP_LOGI(TAG, "Resampling audio from %d to %d", decoder_sample_rate_,
-                 codec->output_sample_rate());
+    const int output_rate = codec_->output_sample_rate();
+    if (decoder_sample_rate_ != output_rate) {
+        ESP_LOGI(TAG, "Resampling audio from %d to %d", decoder_sample_rate_, output_rate);
         esp_ae_rate_cvt_cfg_t output_resampler_cfg =
-            RATE_CVT_CFG(decoder_sample_rate_, codec->output_sample_rate(), ESP_AUDIO_MONO);
+            RATE_CVT_CFG(decoder_sample_rate_, output_rate, ESP_AUDIO_MONO);
         auto resampler_ret = esp_ae_rate_cvt_open(&output_resampler_cfg, &output_resampler_);
         if (output_resampler_ == nullptr) {
             ESP_LOGE(TAG, "Failed to create output resampler, error code: %d", resampler_ret);
@@ -904,6 +936,27 @@ bool AudioService::MarkPlaybackDrainedLocked() {
     }
     playback_drained_notified_ = true;
     return true;
+}
+
+void AudioService::LogStackHighWaterMarks() {
+    std::unique_lock<std::mutex> lock(task_handles_mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !audio_input_task_handle_ || !audio_output_task_handle_ ||
+        !opus_codec_task_handle_) {
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    if (now < next_stack_log_time_us_) {
+        return;
+    }
+    next_stack_log_time_us_ = now + 30 * 1000000;
+
+    // ESP-IDF reports the minimum unused stack in bytes.
+    const auto input = uxTaskGetStackHighWaterMark(audio_input_task_handle_);
+    const auto output = uxTaskGetStackHighWaterMark(audio_output_task_handle_);
+    const auto opus = uxTaskGetStackHighWaterMark(opus_codec_task_handle_);
+    lock.unlock();
+    ESP_LOGI(TAG, "STACK hwm input=%u output=%u opus=%u", static_cast<unsigned>(input),
+             static_cast<unsigned>(output), static_cast<unsigned>(opus));
 }
 
 void AudioService::CheckAndUpdateAudioPowerState() {
