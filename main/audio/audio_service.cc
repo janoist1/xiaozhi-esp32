@@ -429,7 +429,7 @@ void AudioService::AudioOutputTask() {
             {
                 // ai-robot barge-in ducking: fast attack, ~300 ms release, ramped per buffer.
                 static float duck_gain = 1.0f;
-                constexpr float kDuckGain = 0.25f;  // -12 dB
+                constexpr float kDuckGain = 0.125f;  // -18 dB
                 const float target = audio_tuning::DuckActive() ? kDuckGain : 1.0f;
                 float next = target;
                 if (target > duck_gain) {

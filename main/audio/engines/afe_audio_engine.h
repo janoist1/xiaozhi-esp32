@@ -99,14 +99,7 @@ private:
     // ai-robot: until when the speaker counts as playing (AEC reference level), so the
     // microWakeWord detector can use its lower barge-in cutoff while the robot talks.
     std::atomic<int64_t> echo_until_us_{0};
-    std::atomic<float> ref_level_{0.0f};  // smoothed mean |reference|
-    // Near-end (double talk) detector state, ProcessingTask only.
-    bool near_echo_prev_ = false;
-    float near_baseline_db_ = 0.0f;
-    int near_warmup_ = 0;
-    int near_hits_ = 0;
     void UpdateEchoState(const std::vector<int16_t>& data);
-    void DetectNearEnd(const int16_t* data, size_t samples, bool echo);
 #endif
     WakeDetector wake_detector_ = WakeDetector::kNone;
 

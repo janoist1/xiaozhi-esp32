@@ -1050,7 +1050,7 @@ config MICRO_WAKE_WORD_CUTOFF_OVERRIDE
 config MICRO_WAKE_WORD_ECHO_CUTOFF
     int "microWakeWord barge-in cutoff while the speaker plays (%)"
     range 0 99
-    default 45
+    default 40
     help
         While the AEC reference shows playback, every model uses the lower of
         its own cutoff and this one, because echo suppression also dampens the

@@ -1,7 +1,6 @@
 #include "afe_audio_engine.h"
 
 #include <cassert>
-#include <cmath>
 #include <cstring>
 #include <string_view>
 #include <vector>
@@ -403,64 +402,8 @@ void AfeAudioEngine::UpdateEchoState(const std::vector<int16_t>& data) {
         sum += data[i] < 0 ? -static_cast<int32_t>(data[i]) : data[i];
         ++count;
     }
-    if (count == 0) {
-        return;
-    }
-    const float level = static_cast<float>(sum) / count;
-    ref_level_.store(0.7f * ref_level_.load(std::memory_order_relaxed) + 0.3f * level,
-                     std::memory_order_relaxed);
-    if (level > kEchoRefLevel) {
+    if (count > 0 && sum / static_cast<int64_t>(count) > kEchoRefLevel) {
         echo_until_us_.store(esp_timer_get_time() + kEchoHangoverUs, std::memory_order_relaxed);
-    }
-}
-
-// ai-robot barge-in: while the robot talks, the AEC output / reference ratio stays near a
-// baseline. A jump of 10 dB for two frames means someone is talking over it: duck playback.
-void AfeAudioEngine::DetectNearEnd(const int16_t* data, size_t samples, bool echo) {
-    constexpr float kJumpDb = 10.0f;
-    constexpr float kMinRefLevel = 150.0f;  // evaluate only while the speaker really plays
-    constexpr float kMinOutLevel = 120.0f;
-    constexpr int64_t kDuckUs = 1500000;
-    if (!echo) {
-        near_echo_prev_ = false;
-        return;
-    }
-    const float ref = ref_level_.load(std::memory_order_relaxed);
-    if (samples == 0 || ref < kMinRefLevel) {
-        return;
-    }
-    int64_t sum = 0;
-    for (size_t i = 0; i < samples; ++i) {
-        sum += data[i] < 0 ? -static_cast<int32_t>(data[i]) : data[i];
-    }
-    const float out = static_cast<float>(sum) / samples;
-    const float ratio_db = 20.0f * log10f((out + 1.0f) / (ref + 1.0f));
-    if (!near_echo_prev_) {
-        near_echo_prev_ = true;
-        near_baseline_db_ = ratio_db;
-        near_warmup_ = 15;  // ~0.5 s of 32 ms frames
-        near_hits_ = 0;
-        return;
-    }
-    if (near_warmup_ > 0) {
-        --near_warmup_;
-        near_baseline_db_ += 0.2f * (ratio_db - near_baseline_db_);
-        return;
-    }
-    const float jump = ratio_db - near_baseline_db_;
-    if (jump > kJumpDb && out > kMinOutLevel) {
-        if (++near_hits_ == 2) {
-            if (!audio_tuning::DuckActive()) {
-                ESP_LOGI(TAG, "near-end speech during playback (+%.1f dB): duck", jump);
-            }
-            audio_tuning::RequestDuck(kDuckUs);
-            near_hits_ = 1;  // keep extending while the user talks
-        }
-        return;
-    }
-    near_hits_ = 0;
-    if (jump < 4.0f) {
-        near_baseline_db_ += 0.03f * (ratio_db - near_baseline_db_);
     }
 }
 #endif
@@ -724,7 +667,6 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     if (wake_detector_ == WakeDetector::kMicro) {
         const bool echo = esp_timer_get_time() < echo_until_us_.load(std::memory_order_relaxed);
         micro_wake_word_->SetEchoActive(echo);
-        DetectNearEnd(result->data, result->data_size / sizeof(int16_t), echo);
         micro_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
         return;
     }
