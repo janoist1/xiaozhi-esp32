@@ -35,7 +35,7 @@ struct Uplink {
     std::atomic<int32_t> enc_dtx{1};           // live: discontinuous transmission (silence frames)
     std::atomic<int32_t> enc_vbr{1};           // live: variable bitrate
     std::atomic<int32_t> afe_gain_x10{-1};     // boot: AFE output linear gain x10 (1..100); -1 = Kconfig
-    std::atomic<int32_t> ns{0};                // boot: noise suppression 0 off, 1 WebRTC
+    std::atomic<int32_t> ns{1};                // boot: noise suppression 0 off, 1 WebRTC (r35 A/B: on)
     std::atomic<int32_t> agc{0};               // boot: 0 off, 1 WebRTC AGC
     std::atomic<int32_t> agc_gain_db{9};       // boot: AGC compression gain 0..90 dB
     std::atomic<int32_t> agc_target_dbfs{3};   // boot: AGC target level, -dBFS 0..31
