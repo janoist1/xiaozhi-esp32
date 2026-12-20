@@ -411,6 +411,39 @@ void AfeAudioEngine::UpdateEchoState(const std::vector<int16_t>& data) {
     if (count > 0 && sum / static_cast<int64_t>(count) > kEchoRefLevel) {
         echo_until_us_.store(esp_timer_get_time() + kEchoHangoverUs, std::memory_order_relaxed);
     }
+
+    // ai-robot diagnostics: raw input levels while the speaker plays. A clipped mic (ADC at full
+    // scale) makes the echo non-linear, and no AEC mode can cancel it. Feed runs on one task.
+    static int64_t window_start_us = 0;
+    static int32_t mic_peak = 0, ref_peak = 0;
+    static int64_t mic_sum = 0, ref_sum = 0;
+    static uint32_t mic_clipped = 0, samples = 0;
+    const int64_t now = esp_timer_get_time();
+    if (now >= echo_until_us_.load(std::memory_order_relaxed)) {
+        samples = 0;  // only playback time counts
+        window_start_us = now;
+        return;
+    }
+    for (size_t i = 0; i + channels - 1 < data.size(); i += channels) {
+        const int32_t mic = data[i] < 0 ? -static_cast<int32_t>(data[i]) : data[i];
+        const int32_t ref = data[i + channels - 1] < 0 ? -static_cast<int32_t>(data[i + channels - 1])
+                                                        : data[i + channels - 1];
+        mic_peak = mic > mic_peak ? mic : mic_peak;
+        ref_peak = ref > ref_peak ? ref : ref_peak;
+        mic_sum += mic;
+        ref_sum += ref;
+        mic_clipped += mic >= 32000;
+        ++samples;
+    }
+    if (samples > 0 && now - window_start_us >= 2000000) {
+        ESP_LOGI(TAG, "echo input 2s: mic peak=%ld mean=%ld clipped=%lu (%.2f%%) | ref peak=%ld mean=%ld",
+                 (long)mic_peak, (long)(mic_sum / samples), (unsigned long)mic_clipped,
+                 100.0f * mic_clipped / samples, (long)ref_peak, (long)(ref_sum / samples));
+        mic_peak = ref_peak = 0;
+        mic_sum = ref_sum = 0;
+        mic_clipped = samples = 0;
+        window_start_us = now;
+    }
 }
 #endif
 
