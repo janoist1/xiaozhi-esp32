@@ -1,5 +1,6 @@
 #include "audio_service.h"
 #include "latency_trace.h"
+#include "audio_tuning.h"
 
 #include <esp_log.h>
 #include <algorithm>
@@ -425,6 +426,24 @@ void AudioService::AudioOutputTask() {
 
         if (is_current()) {
             LatencyTrace::Mark(LatencyTrace::kFirstPcmToCodec);
+            {
+                // ai-robot barge-in ducking: fast attack, ~300 ms release, ramped per buffer.
+                static float duck_gain = 1.0f;
+                constexpr float kDuckGain = 0.25f;  // -12 dB
+                const float target = audio_tuning::DuckActive() ? kDuckGain : 1.0f;
+                float next = target;
+                if (target > duck_gain) {
+                    next = std::min(target, duck_gain + 0.2f);
+                }
+                if (duck_gain != 1.0f || next != 1.0f) {
+                    const size_t n = task.pcm.size();
+                    for (size_t i = 0; i < n; ++i) {
+                        const float g = duck_gain + (next - duck_gain) * (static_cast<float>(i) / n);
+                        task.pcm[i] = static_cast<int16_t>(task.pcm[i] * g);
+                    }
+                }
+                duck_gain = next;
+            }
             codec_->OutputData(task.pcm);
             last_output_time_ = std::chrono::steady_clock::now();
             debug_statistics_.playback_count++;
