@@ -439,6 +439,13 @@ void AfeAudioEngine::UpdateEchoState(const std::vector<int16_t>& data) {
         ESP_LOGI(TAG, "echo input 2s: mic peak=%ld mean=%ld clipped=%lu (%.2f%%) | ref peak=%ld mean=%ld",
                  (long)mic_peak, (long)(mic_sum / samples), (unsigned long)mic_clipped,
                  100.0f * mic_clipped / samples, (long)ref_peak, (long)(ref_sum / samples));
+        auto& stats = audio_tuning::echo_input;
+        stats.mic_peak.store(mic_peak, std::memory_order_relaxed);
+        stats.mic_mean.store(static_cast<int32_t>(mic_sum / samples), std::memory_order_relaxed);
+        stats.clipped_x100.store(static_cast<int32_t>(10000ULL * mic_clipped / samples), std::memory_order_relaxed);
+        stats.ref_peak.store(ref_peak, std::memory_order_relaxed);
+        stats.ref_mean.store(static_cast<int32_t>(ref_sum / samples), std::memory_order_relaxed);
+        stats.updated_us.store(now, std::memory_order_relaxed);
         mic_peak = ref_peak = 0;
         mic_sum = ref_sum = 0;
         mic_clipped = samples = 0;

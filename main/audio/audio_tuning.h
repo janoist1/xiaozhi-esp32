@@ -13,4 +13,12 @@ inline std::atomic<int32_t> mic_gain_q8{256};
 // the echo canceller sees an unclipped microphone while listening levels stay as they were.
 inline std::atomic<int32_t> post_gain_q8{256};
 
+// Last 2 s window of raw input while the speaker played (the "echo input 2s" log), for remote
+// tuning. clipped_x100 = percent of mic samples >= 32000, times 100. updated_us 0 = none yet.
+struct EchoInputStats {
+    std::atomic<int32_t> mic_peak{0}, mic_mean{0}, clipped_x100{0}, ref_peak{0}, ref_mean{0};
+    std::atomic<int64_t> updated_us{0};
+};
+inline EchoInputStats echo_input;
+
 }  // namespace audio_tuning
