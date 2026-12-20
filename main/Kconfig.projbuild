@@ -1161,6 +1161,16 @@ choice AFE_AEC_NLP_LEVEL
         bool "Very aggressive"
 endchoice
 
+config AFE_AEC_SPEECH_RECOGNITION
+    bool "Use speech-recognition AEC (wake word can interrupt playback)"
+    default y if USE_MICRO_WAKE_WORD
+    depends on USE_AUDIO_PROCESSOR
+    help
+        Run the AFE as AFE_TYPE_SR with AEC_MODE_SR_LOW_COST: linear echo
+        cancellation without the full-duplex non-linear suppression, which
+        also removes the user's voice while the speaker plays. Needed for
+        microWakeWord barge-in. The echo suppression level above is then unused.
+
 config AFE_NS_WEBRTC
     bool "Enable WebRTC noise suppression in the AFE"
     default n

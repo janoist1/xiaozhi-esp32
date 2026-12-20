@@ -195,15 +195,26 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
     char* vad_model_name =
         models_ == nullptr ? nullptr : esp_srmodel_filter(models_, ESP_VADN_PREFIX, nullptr);
+#if CONFIG_AFE_AEC_SPEECH_RECOGNITION
+    // ai-robot: speech-recognition AEC (linear, no NLP). The full-duplex NLP also wiped out
+    // the user's voice during playback, so the wake word could not interrupt the robot.
+    constexpr afe_type_t kAfeType = AFE_TYPE_SR;
+    constexpr aec_mode_t kAecMode = AEC_MODE_SR_LOW_COST;
+    constexpr const char* kAfeLabel = "SR";
+#else
+    constexpr afe_type_t kAfeType = AFE_TYPE_FD;
+    constexpr aec_mode_t kAecMode = AEC_MODE_FD_LOW_COST;
+    constexpr const char* kAfeLabel = "FD";
+#endif
     afe_config_t* afe_config =
-        afe_config_init(input_format.c_str(), models_, AFE_TYPE_FD, AFE_MODE_LOW_COST);
+        afe_config_init(input_format.c_str(), models_, kAfeType, AFE_MODE_LOW_COST);
     if (afe_config == nullptr) {
         ESP_LOGE(TAG, "Failed to create AFE configuration");
         return false;
     }
 
     afe_config->aec_init = codec_->input_reference();
-    afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
+    afe_config->aec_mode = kAecMode;
 #if defined(CONFIG_AFE_AEC_NLP_LEVEL_NORMAL) && CONFIG_AFE_AEC_NLP_LEVEL_NORMAL
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_NORMAL;
 #elif defined(CONFIG_AFE_AEC_NLP_LEVEL_AGGR) && CONFIG_AFE_AEC_NLP_LEVEL_AGGR
@@ -364,8 +375,8 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         detector = "microWakeWord";
     }
 #endif
-    ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, AEC NLP: %s, NS: %s, gain: %.1f, AGC: %s, feed: %d, fetch: %d",
-             detector, aec_get_nlp_string(aec_nlp_level), ns_mode, linear_gain, agc ? "WebRTC" : "off",
+    ESP_LOGI(TAG, "Initialized %s AFE, detector: %s, AEC NLP: %s, NS: %s, gain: %.1f, AGC: %s, feed: %d, fetch: %d",
+             kAfeLabel, detector, aec_get_nlp_string(aec_nlp_level), ns_mode, linear_gain, agc ? "WebRTC" : "off",
              afe_iface_->get_feed_chunksize(afe_data_), afe_iface_->get_fetch_chunksize(afe_data_));
     ESP_LOGI(TAG, "After AFE create: free=%u min=%u largest=%u",
              heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
