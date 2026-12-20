@@ -698,13 +698,26 @@ void AfeAudioEngine::ProcessingTask() {
             continue;
         }
 
-        // ai-robot: make-up gain after the AEC (board setting, see audio_tuning.h).
-        if (const int32_t gain = audio_tuning::post_gain_q8.load(std::memory_order_relaxed); gain != 256) {
-            auto* pcm = reinterpret_cast<int16_t*>(result->data);
-            const size_t count = result->data_size / sizeof(int16_t);
-            for (size_t i = 0; i < count; ++i) {
-                const int32_t v = (static_cast<int32_t>(pcm[i]) * gain) >> 8;
-                pcm[i] = static_cast<int16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+        // ai-robot: make-up gain after the AEC (board setting, see audio_tuning.h), lower while
+        // the speaker plays; ramped over one fetch (~32 ms) when it changes.
+        {
+            bool playing = false;
+#if CONFIG_USE_MICRO_WAKE_WORD
+            playing = esp_timer_get_time() < echo_until_us_.load(std::memory_order_relaxed);
+#endif
+            const int32_t target = (playing ? audio_tuning::post_gain_playback_q8 : audio_tuning::post_gain_q8)
+                                       .load(std::memory_order_relaxed);
+            static int32_t current = 256;
+            if (target != 256 || current != 256) {
+                auto* pcm = reinterpret_cast<int16_t*>(result->data);
+                const size_t count = result->data_size / sizeof(int16_t);
+                const int32_t start = current;
+                for (size_t i = 0; i < count; ++i) {
+                    const int32_t gain = start + static_cast<int32_t>((int64_t)(target - start) * (int64_t)(i + 1) / (int64_t)count);
+                    const int32_t v = (static_cast<int32_t>(pcm[i]) * gain) >> 8;
+                    pcm[i] = static_cast<int16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+                }
+                current = target;
             }
         }
 

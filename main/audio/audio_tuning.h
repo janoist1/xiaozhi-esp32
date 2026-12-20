@@ -12,6 +12,10 @@ inline std::atomic<int32_t> mic_gain_q8{256};
 // Digital gain on the AFE output (after the AEC), Q8. Makes up for a lower analog mic gain, so
 // the echo canceller sees an unclipped microphone while listening levels stay as they were.
 inline std::atomic<int32_t> post_gain_q8{256};
+// The same while the speaker plays (echo state). Lower, so the residual echo is not driven into
+// clipping in the uplink/wake-word stream; it scales the user's voice the same way, so the
+// speech-to-echo ratio does not change, only the distortion goes. Ramped, no clicks.
+inline std::atomic<int32_t> post_gain_playback_q8{256};
 
 // Last 2 s window of raw input while the speaker played (the "echo input 2s" log), for remote
 // tuning. clipped_x100 = percent of mic samples >= 32000, times 100. updated_us 0 = none yet.
