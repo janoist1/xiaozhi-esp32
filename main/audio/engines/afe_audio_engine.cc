@@ -645,13 +645,8 @@ void AfeAudioEngine::ApplyAfeControls() {
         }
     }
     if (codec_->input_reference()) {
-        bool enable_aec = (bits & kWakeWordEnabled) ||
-                          (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled));
-        // ai-robot: no barge-in, so the microphone is not sent while the speaker plays; while
-        // listening the AEC only sees a silent reference and can be bypassed (aec_listen 0).
-        if ((bits & kVoiceProcessingEnabled) && audio_tuning::uplink.aec_listen.load() == 0) {
-            enable_aec = false;
-        }
+        const bool enable_aec = (bits & kWakeWordEnabled) ||
+                                (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled));
         if (enable_aec) {
             afe_iface_->enable_aec(afe_data_);
         } else {
