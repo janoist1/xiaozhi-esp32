@@ -1185,13 +1185,14 @@ config AFE_AEC_SR_HIGH_PERF
 
 config SERVER_BARGE_IN
     bool "Stream the microphone to the server while speaking (server-side barge-in)"
-    default y if AFE_AEC_SPEECH_RECOGNITION
+    default n
     depends on USE_AUDIO_PROCESSOR
     help
         Keep the echo-cancelled microphone stream going to the server during
         TTS playback and advertise features.barge_in in hello. The server
         spots stop phrases ("allj", "figyelj Robi") in it and sends
         {"type":"barge_in"}, which stops playback like a local wake word.
+        Off since 2026-12-20: the speaker's echo buried the child's voice.
 
 config AFE_NS_WEBRTC
     bool "Enable WebRTC noise suppression in the AFE"
