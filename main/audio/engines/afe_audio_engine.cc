@@ -691,6 +691,16 @@ void AfeAudioEngine::ProcessingTask() {
             continue;
         }
 
+        // ai-robot: make-up gain after the AEC (board setting, see audio_tuning.h).
+        if (const int32_t gain = audio_tuning::post_gain_q8.load(std::memory_order_relaxed); gain != 256) {
+            auto* pcm = reinterpret_cast<int16_t*>(result->data);
+            const size_t count = result->data_size / sizeof(int16_t);
+            for (size_t i = 0; i < count; ++i) {
+                const int32_t v = (static_cast<int32_t>(pcm[i]) * gain) >> 8;
+                pcm[i] = static_cast<int16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+            }
+        }
+
         EventBits_t bits = xEventGroupGetBits(event_group_);
         if (bits & kWakeWordEnabled) {
             HandleWakeWordResult(result);
