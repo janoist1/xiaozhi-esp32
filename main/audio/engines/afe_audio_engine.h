@@ -95,6 +95,12 @@ private:
     // Incremented whenever an active AFE session is invalidated. ProcessingTask
     // uses it to reject a fetch result produced before a disable/re-enable cycle.
     std::atomic<uint32_t> control_generation_{0};
+#if CONFIG_USE_MICRO_WAKE_WORD
+    // ai-robot: until when the speaker counts as playing (AEC reference level), so the
+    // microWakeWord detector can use its lower barge-in cutoff while the robot talks.
+    std::atomic<int64_t> echo_until_us_{0};
+    void UpdateEchoState(const std::vector<int16_t>& data);
+#endif
     WakeDetector wake_detector_ = WakeDetector::kNone;
 
     std::unique_ptr<CustomWakeWord> custom_wake_word_;

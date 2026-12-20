@@ -374,7 +374,34 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     return true;
 }
 
+#if CONFIG_USE_MICRO_WAKE_WORD
+// ai-robot: the last input channel is the AEC reference (what the speaker plays). Its mean
+// absolute level marks echo; the hangover bridges gaps between words.
+void AfeAudioEngine::UpdateEchoState(const std::vector<int16_t>& data) {
+    const int channels = codec_->input_channels();
+    if (channels < 2 || data.size() < static_cast<size_t>(channels)) {
+        return;
+    }
+    constexpr int32_t kEchoRefLevel = 60;         // mean |sample|, about -55 dBFS
+    constexpr int64_t kEchoHangoverUs = 600000;
+    int64_t sum = 0;
+    size_t count = 0;
+    for (size_t i = channels - 1; i < data.size(); i += channels) {
+        sum += data[i] < 0 ? -static_cast<int32_t>(data[i]) : data[i];
+        ++count;
+    }
+    if (count > 0 && sum / static_cast<int64_t>(count) > kEchoRefLevel) {
+        echo_until_us_.store(esp_timer_get_time() + kEchoHangoverUs, std::memory_order_relaxed);
+    }
+}
+#endif
+
 void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
+#if CONFIG_USE_MICRO_WAKE_WORD
+    if (wake_detector_ == WakeDetector::kMicro && codec_->input_reference()) {
+        UpdateEchoState(data);
+    }
+#endif
     EventBits_t bits = xEventGroupGetBits(event_group_);
     if ((bits & kVoiceProcessingEnabled) && !kUseAfeForVoiceProcessing) {
         OutputRawAudio(data);
@@ -616,6 +643,8 @@ void AfeAudioEngine::ProcessingTask() {
 void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
 #if CONFIG_USE_MICRO_WAKE_WORD
     if (wake_detector_ == WakeDetector::kMicro) {
+        micro_wake_word_->SetEchoActive(esp_timer_get_time() <
+                                        echo_until_us_.load(std::memory_order_relaxed));
         micro_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
         return;
     }

@@ -1047,6 +1047,15 @@ config MICRO_WAKE_WORD_CUTOFF_OVERRIDE
         Use the manifest cutoff for each model at 0. Otherwise, apply the
         specified cutoff percentage to every model.
 
+config MICRO_WAKE_WORD_ECHO_CUTOFF
+    int "microWakeWord barge-in cutoff while the speaker plays (%)"
+    range 0 99
+    default 45
+    help
+        While the AEC reference shows playback, every model uses the lower of
+        its own cutoff and this one, because echo suppression also dampens the
+        user's voice. 0 keeps the normal cutoff during playback.
+
 config MICRO_WAKE_WORD_TIMING_LOG
     bool "Log microWakeWord timing and heap usage"
     default y

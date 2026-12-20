@@ -131,7 +131,8 @@ struct StreamingModel {
     bool AllocateInterpreter(const tflite::Model* model, const OpResolver& resolver,
                              size_t arena_size);
     void ClearWindow();
-    bool ProcessFeatures(const int8_t* features, float& mean);
+    bool ProcessFeatures(const int8_t* features, float& mean, float limit);
+    int64_t echo_candidate_log_us = 0;  // ai-robot: rate limit for barge-in score logs
 };
 
 bool StreamingModel::Initialize(const MicroWakeWordModel& embedded, const OpResolver& resolver) {
@@ -246,7 +247,7 @@ void StreamingModel::ClearWindow() {
     probability_sum = 0;
 }
 
-bool StreamingModel::ProcessFeatures(const int8_t* features, float& mean) {
+bool StreamingModel::ProcessFeatures(const int8_t* features, float& mean, float limit) {
     // The persistent input tensor itself buffers the stride's feature slices.
     std::memcpy(input->data.int8 + feature_count * kFeatureChannels, features, kFeatureChannels);
     if (++feature_count != stride) {
@@ -294,7 +295,7 @@ bool StreamingModel::ProcessFeatures(const int8_t* features, float& mean) {
 #if CONFIG_MICRO_WAKE_WORD_TIMING_LOG
     timing.peak_mean = std::max(timing.peak_mean, mean);
 #endif
-    return mean > cutoff;
+    return mean > limit;
 }
 
 #if CONFIG_SEND_WAKE_WORD_DATA
@@ -441,6 +442,7 @@ struct MicroWakeWord::State {
 #if CONFIG_MICRO_WAKE_WORD_TIMING_LOG
     int64_t frontend_us = 0;
     unsigned frontend_steps = 0;
+    unsigned echo_steps = 0;
     PsramBuffer<char> log;
     size_t log_size = 0;
 
@@ -634,9 +636,26 @@ void MicroWakeWord::ProcessStep() {
     if (ready) {
         const std::string* detected = nullptr;
         float detected_mean = 0.0f;
+        const bool echo = echo_active_.load(std::memory_order_relaxed);
+        const float echo_cutoff = echo_cutoff_percent_.load(std::memory_order_relaxed) / 100.0f;
+#if CONFIG_MICRO_WAKE_WORD_TIMING_LOG
+        state_->echo_steps += echo ? 1 : 0;
+#endif
         for (auto& model : state_->models) {
             float mean = 0;
-            if (model.ProcessFeatures(buffers.features.data(), mean) && mean > detected_mean) {
+            const float limit =
+                echo && echo_cutoff > 0.0f ? std::min(model.cutoff, echo_cutoff) : model.cutoff;
+            const bool hit = model.ProcessFeatures(buffers.features.data(), mean, limit);
+            if (echo && mean >= 0.2f) {
+                // Barge-in tuning data: what the wake word scores while the robot talks.
+                const int64_t now = esp_timer_get_time();
+                if (hit || now - model.echo_candidate_log_us >= 500000) {
+                    model.echo_candidate_log_us = now;
+                    ESP_LOGI(kTag, "echo score '%s' mean=%.3f limit=%.3f", model.phrase.c_str(),
+                             mean, limit);
+                }
+            }
+            if (hit && mean > detected_mean) {
                 detected = &model.phrase;
                 detected_mean = mean;
             }
@@ -646,7 +665,8 @@ void MicroWakeWord::ProcessStep() {
                 model.ClearWindow();
             }
             last_detected_wake_word_ = detected;
-            ESP_LOGI(kTag, "Detected '%s', window mean=%.3f", detected->c_str(), detected_mean);
+            ESP_LOGI(kTag, "Detected '%s', window mean=%.3f%s", detected->c_str(), detected_mean,
+                     echo ? " (during playback)" : "");
             if (wake_word_detected_callback_) {
                 wake_word_detected_callback_(*detected);
             }
@@ -661,6 +681,7 @@ void MicroWakeWord::ProcessStep() {
 void MicroWakeWord::State::ResetTiming() {
     frontend_us = 0;
     frontend_steps = 0;
+    echo_steps = 0;
     for (auto& model : models) {
         model.timing = {};
     }
@@ -688,8 +709,10 @@ void MicroWakeWord::State::LogTiming() {
     }
     const double average = frontend_steps ? static_cast<double>(frontend_us) / frontend_steps : 0;
     ESP_LOGI(kTag,
-             "Frontend %.1f us/10 ms, audio_afe stack HWM=%u B, internal heap=%zu/%zu B free/min%s",
-             average, static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
+             "Frontend %.1f us/10 ms, echo=%u%%, audio_afe stack HWM=%u B, internal heap=%zu/%zu B "
+             "free/min%s",
+             average, frontend_steps ? echo_steps * 100 / frontend_steps : 0,
+             static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
              heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), log.get());
     ResetTiming();
@@ -697,6 +720,17 @@ void MicroWakeWord::State::LogTiming() {
 #endif
 
 size_t MicroWakeWord::GetFeedSize() { return kStepSamples; }
+
+std::atomic<int> MicroWakeWord::echo_cutoff_percent_{CONFIG_MICRO_WAKE_WORD_ECHO_CUTOFF};
+
+void MicroWakeWord::SetEchoCutoffPercent(int percent) {
+    echo_cutoff_percent_.store(std::clamp(percent, 0, 99), std::memory_order_relaxed);
+    ESP_LOGI(kTag, "echo (barge-in) cutoff: %d%%", GetEchoCutoffPercent());
+}
+
+int MicroWakeWord::GetEchoCutoffPercent() {
+    return echo_cutoff_percent_.load(std::memory_order_relaxed);
+}
 
 const std::string& MicroWakeWord::GetLastDetectedWakeWord() const {
     static const std::string empty;
