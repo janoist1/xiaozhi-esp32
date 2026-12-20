@@ -2,6 +2,7 @@
 #include "sdkconfig.h"
 
 #include <lvgl.h>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -61,6 +62,14 @@ public:
 
     virtual void SetExplainUrl(const std::string& url, const std::string& token);
     virtual bool Capture();
+
+    // Raw frame access for frame-by-frame consumers (e.g. a QR code scanner): drops `skip` queued frames, then
+    // dequeues one sensor frame and calls fn with the driver buffer as the sensor delivers it (no copy, no
+    // rotation or format conversion, no preview on the display). fn must be quick: the buffer goes back to the
+    // driver when it returns. Do not call concurrently with Capture() (both dequeue from the same device).
+    using RawFrameFn = std::function<void(const uint8_t* data, size_t len, uint16_t width, uint16_t height,
+                                          uint32_t fourcc)>;
+    bool ReadRawFrame(const RawFrameFn& fn, int skip = 0);
     // 翻转控制函数
     virtual bool SetHMirror(bool enabled) override;
     virtual bool SetVFlip(bool enabled) override;

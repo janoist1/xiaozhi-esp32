@@ -442,6 +442,41 @@ void EspVideo::SetExplainUrl(const std::string& url, const std::string& token) {
     explain_token_ = token;
 }
 
+bool EspVideo::ReadRawFrame(const RawFrameFn& fn, int skip) {
+    if (encoder_thread_.joinable()) {
+        encoder_thread_.join();
+    }
+    if (!streaming_on_ || video_fd_ < 0) {
+        ESP_LOGE(TAG, "ReadRawFrame failed: camera did not initialize");
+        return false;
+    }
+#ifdef CONFIG_XIAOZHI_ENABLE_ROTATE_CAMERA_IMAGE
+    const uint16_t width = sensor_width_;
+    const uint16_t height = sensor_height_;
+#else
+    const uint16_t width = frame_.width;
+    const uint16_t height = frame_.height;
+#endif
+    for (int i = 0; i <= skip; i++) {
+        struct v4l2_buffer buf = {};
+        buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        buf.memory = V4L2_MEMORY_MMAP;
+        if (ioctl(video_fd_, VIDIOC_DQBUF, &buf) != 0) {
+            ESP_LOGE(TAG, "ReadRawFrame: VIDIOC_DQBUF failed");
+            return false;
+        }
+        if (i == skip && buf.index < mmap_buffers_.size()) {
+            const size_t len = MIN(buf.bytesused, mmap_buffers_[buf.index].length);
+            fn(static_cast<const uint8_t*>(mmap_buffers_[buf.index].start), len, width, height, sensor_format_);
+        }
+        if (ioctl(video_fd_, VIDIOC_QBUF, &buf) != 0) {
+            ESP_LOGE(TAG, "ReadRawFrame: VIDIOC_QBUF failed");
+            return false;
+        }
+    }
+    return true;
+}
+
 bool EspVideo::Capture() {
     if (encoder_thread_.joinable()) {
         encoder_thread_.join();
