@@ -409,7 +409,10 @@ void AfeAudioEngine::UpdateEchoState(const std::vector<int16_t>& data) {
         ++count;
     }
     if (count > 0 && sum / static_cast<int64_t>(count) > kEchoRefLevel) {
-        echo_until_us_.store(esp_timer_get_time() + kEchoHangoverUs, std::memory_order_relaxed);
+        const int64_t now_us = esp_timer_get_time();
+        echo_until_us_.store(now_us + kEchoHangoverUs, std::memory_order_relaxed);
+        constexpr int64_t kSpeakerTailUs = 250000;
+        audio_tuning::speaker_active_until_us.store(now_us + kSpeakerTailUs, std::memory_order_relaxed);
     }
 
     // ai-robot diagnostics: raw input levels while the speaker plays. A clipped mic (ADC at full

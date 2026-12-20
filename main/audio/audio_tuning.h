@@ -25,4 +25,8 @@ struct EchoInputStats {
 };
 inline EchoInputStats echo_input;
 
+// Until when the speaker counts as playing: the AEC reference was above the echo level within
+// the last ~250 ms (room reverb). Story pauses stream the microphone only after this.
+inline std::atomic<int64_t> speaker_active_until_us{0};
+
 }  // namespace audio_tuning

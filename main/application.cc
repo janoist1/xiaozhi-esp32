@@ -17,6 +17,8 @@
 #include <esp_log.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
+#include "audio_tuning.h"
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -25,9 +27,15 @@
 #define TAG "Application"
 
 #if CONFIG_SERVER_BARGE_IN
-// ai-robot: true while the microphone keeps streaming to the server during TTS (server-side barge-in).
+// ai-robot: true while the microphone keeps streaming to the server during TTS. Only in story mode
+// (the server's "tts start" carries barge_in: true), and only while the speaker is silent: the
+// pauses between the story's sentences, where the child may say "állj".
 static bool s_barge_in_stream = false;
+static std::atomic<bool> s_story_listen{false};
 #endif
+// ai-robot: barge-in while the robot talks is off (the echo buried the child's voice); only the
+// button and the server's stop phrase (story pauses) abort playback.
+static bool s_server_stop = false;
 
 // ai-robot: the TTS tail and the listen earcon still ring in the microphone (at full scale, the AEC is
 // off while listening) for a moment after the output queue drains. Listening drops that part.
@@ -692,7 +700,9 @@ void Application::InitializeProtocol() {
             ESP_LOGI(TAG, "Server barge-in: %s", cJSON_IsString(text) ? text->valuestring : "?");
             Schedule([this]() {
                 if (GetDeviceState() == kDeviceStateSpeaking) {
+                    s_server_stop = true;
                     HandleWakeWordDetectedEvent();
+                    s_server_stop = false;
                 }
             });
         } else if (strcmp(type->valuestring, "tts") == 0) {
@@ -702,6 +712,9 @@ void Application::InitializeProtocol() {
             }
             if (strcmp(state->valuestring, "start") == 0) {
                 LatencyTrace::Mark(LatencyTrace::kTtsStartReceived);
+#if CONFIG_SERVER_BARGE_IN
+                s_story_listen = cJSON_IsTrue(cJSON_GetObjectItem(root, "barge_in"));
+#endif
                 HandleTtsStart();
             } else if (strcmp(state->valuestring, "stop") == 0) {
                 LatencyTrace::Mark(LatencyTrace::kTtsStop);
@@ -1002,6 +1015,13 @@ void Application::HandleWakeWordDetectedEvent() {
         return;
     }
 
+    if (!s_server_stop && (state == kDeviceStateSpeaking || (state == kDeviceStateIdle && IsTtsPending()))) {
+        // ai-robot: no wake-word barge-in during playback (mostly the robot's own voice anyway).
+        ESP_LOGI(TAG, "Wake word ignored: playback (no barge-in)");
+        audio_service_.EnableWakeWordDetection(true);
+        return;
+    }
+
     const bool barge_in = state == kDeviceStateSpeaking || state == kDeviceStateListening ||
                           (state == kDeviceStateIdle && IsTtsPending());
     if (state == kDeviceStateIdle && !barge_in) {
@@ -1248,8 +1268,16 @@ void Application::HideStartupWakeWordHint() {
 }
 
 bool Application::IsMicGatedByPlayback() {
-    if (GetDeviceState() != kDeviceStateListening) {
-        return false;  // while speaking, the server-side barge-in stream is filtered by the server
+    const auto state = GetDeviceState();
+#if CONFIG_SERVER_BARGE_IN
+    if (state == kDeviceStateSpeaking) {
+        // Story pauses only: drop the microphone while the speaker plays (and its reverb tail).
+        return s_barge_in_stream &&
+               esp_timer_get_time() < audio_tuning::speaker_active_until_us.load(std::memory_order_relaxed);
+    }
+#endif
+    if (state != kDeviceStateListening) {
+        return false;
     }
     return !audio_service_.IsPlaybackIdle() ||
            esp_timer_get_time() - s_playback_drained_us.load() < kMicGateAfterPlaybackUs;
@@ -1364,7 +1392,9 @@ void Application::BeginTts(uint32_t epoch) {
     if (listening_mode_ != kListeningModeRealtime) {
 #if CONFIG_SERVER_BARGE_IN
         // ai-robot: keep the AFE (AEC'd) microphone going to the server, which listens for stop phrases.
-        s_barge_in_stream = audio_service_.IsAfeWakeWord() && audio_service_.IsAudioProcessorRunning();
+        s_barge_in_stream = s_story_listen && audio_service_.IsAfeWakeWord() &&
+                            audio_service_.IsAudioProcessorRunning();
+        if (s_barge_in_stream) ESP_LOGI(TAG, "Story mode: microphone open in the pauses");
         if (!s_barge_in_stream)
 #endif
         audio_service_.EnableVoiceProcessing(false);
