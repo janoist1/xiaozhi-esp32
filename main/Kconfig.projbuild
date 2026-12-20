@@ -292,6 +292,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_KEVIN_YUYING_313LCD
         bool "Kevin Yuying 3.13-inch LCD (鱼鹰科技)"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_AI_CHATBOT_T25S
+        bool "AI Chatbot T25S (ai-robot)"
+        depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_LABPLUS_LEDONG_V2
         bool "Labplus Ledong V2"
         depends on IDF_TARGET_ESP32S3
@@ -1170,6 +1173,16 @@ config AFE_AEC_SPEECH_RECOGNITION
         cancellation without the full-duplex non-linear suppression, which
         also removes the user's voice while the speaker plays. Needed for
         microWakeWord barge-in. The echo suppression level above is then unused.
+
+config SERVER_BARGE_IN
+    bool "Stream the microphone to the server while speaking (server-side barge-in)"
+    default y if AFE_AEC_SPEECH_RECOGNITION
+    depends on USE_AUDIO_PROCESSOR
+    help
+        Keep the echo-cancelled microphone stream going to the server during
+        TTS playback and advertise features.barge_in in hello. The server
+        spots stop phrases ("allj", "figyelj Robi") in it and sends
+        {"type":"barge_in"}, which stops playback like a local wake word.
 
 config AFE_NS_WEBRTC
     bool "Enable WebRTC noise suppression in the AFE"

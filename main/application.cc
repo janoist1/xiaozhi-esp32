@@ -24,6 +24,11 @@
 
 #define TAG "Application"
 
+#if CONFIG_SERVER_BARGE_IN
+// ai-robot: true while the microphone keeps streaming to the server during TTS (server-side barge-in).
+static bool s_barge_in_stream = false;
+#endif
+
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
@@ -674,6 +679,15 @@ void Application::InitializeProtocol() {
                       subtitles = std::move(subtitles)]() mutable {
                 StartNotification(std::move(url), std::move(subtitles));
             });
+        } else if (strcmp(type->valuestring, "barge_in") == 0) {
+            // ai-robot: the server heard a stop phrase in the microphone stream during playback.
+            auto text = cJSON_GetObjectItem(root, "text");
+            ESP_LOGI(TAG, "Server barge-in: %s", cJSON_IsString(text) ? text->valuestring : "?");
+            Schedule([this]() {
+                if (GetDeviceState() == kDeviceStateSpeaking) {
+                    HandleWakeWordDetectedEvent();
+                }
+            });
         } else if (strcmp(type->valuestring, "tts") == 0) {
             auto state = cJSON_GetObjectItem(root, "state");
             if (!cJSON_IsString(state)) {
@@ -1225,6 +1239,9 @@ void Application::StartListeningAudio() {
 
     // An immediate restart also consumes any deferred start waiting for playback to drain.
     pending_listening_start_ = false;
+#if CONFIG_SERVER_BARGE_IN
+    s_barge_in_stream = false;
+#endif
 
     // Send the start listening command
     protocol_->SendStartListening(listening_mode_);
@@ -1322,6 +1339,11 @@ void Application::BeginTts(uint32_t epoch) {
 
     // RX continues staging during setup. State events can coalesce with a subsequent stop.
     if (listening_mode_ != kListeningModeRealtime) {
+#if CONFIG_SERVER_BARGE_IN
+        // ai-robot: keep the AFE (AEC'd) microphone going to the server, which listens for stop phrases.
+        s_barge_in_stream = audio_service_.IsAfeWakeWord() && audio_service_.IsAudioProcessorRunning();
+        if (!s_barge_in_stream)
+#endif
         audio_service_.EnableVoiceProcessing(false);
         audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
     }
@@ -1365,6 +1387,13 @@ void Application::HandleTtsStop() {
             }
             tts_.state = TtsState::Closed;
         }
+#if CONFIG_SERVER_BARGE_IN
+        if (s_barge_in_stream && GetDeviceState() == kDeviceStateSpeaking) {
+            // Stop the playback-time stream, so listening starts the normal way (listen start, earcon).
+            s_barge_in_stream = false;
+            audio_service_.EnableVoiceProcessing(false);
+        }
+#endif
         if (GetDeviceState() == kDeviceStateSpeaking) {
             if (listening_mode_ == kListeningModeManualStop) {
                 SetDeviceState(kDeviceStateIdle);

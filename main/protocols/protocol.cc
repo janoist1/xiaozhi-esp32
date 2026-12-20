@@ -20,6 +20,9 @@ void Protocol::AddClientCapabilities(cJSON* root, bool include_text_font) {
     cJSON_AddBoolToObject(features, "aec", false);
 #endif
     cJSON_AddBoolToObject(features, "glyph_push", capability.glyph_push);
+#if CONFIG_SERVER_BARGE_IN
+    cJSON_AddBoolToObject(features, "barge_in", true);  // ai-robot: mic streams during TTS, server spots stop phrases
+#endif
 
     if (!include_text_font || !capability.glyph_push) {
         return;
