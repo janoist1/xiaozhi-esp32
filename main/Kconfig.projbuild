@@ -1174,6 +1174,15 @@ config AFE_AEC_SPEECH_RECOGNITION
         also removes the user's voice while the speaker plays. Needed for
         microWakeWord barge-in. The echo suppression level above is then unused.
 
+config AFE_AEC_SR_HIGH_PERF
+    bool "High-performance speech-recognition AEC (experimental)"
+    default n
+    depends on AFE_AEC_SPEECH_RECOGNITION
+    help
+        AEC_MODE_SR_HIGH_PERF instead of AEC_MODE_SR_LOW_COST: a longer
+        adaptive filter, less residual echo while the robot speaks, more CPU
+        on the AFE task. For testing the barge-in stream.
+
 config SERVER_BARGE_IN
     bool "Stream the microphone to the server while speaking (server-side barge-in)"
     default y if AFE_AEC_SPEECH_RECOGNITION

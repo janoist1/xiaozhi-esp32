@@ -200,8 +200,14 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     // ai-robot: speech-recognition AEC (linear, no NLP). The full-duplex NLP also wiped out
     // the user's voice during playback, so the wake word could not interrupt the robot.
     constexpr afe_type_t kAfeType = AFE_TYPE_SR;
+#if CONFIG_AFE_AEC_SR_HIGH_PERF
+    // Longer adaptive filter: less residual echo for the server-side barge-in stream, more CPU.
+    constexpr aec_mode_t kAecMode = AEC_MODE_SR_HIGH_PERF;
+    constexpr const char* kAfeLabel = "SR (high-perf AEC)";
+#else
     constexpr aec_mode_t kAecMode = AEC_MODE_SR_LOW_COST;
     constexpr const char* kAfeLabel = "SR";
+#endif
 #else
     constexpr afe_type_t kAfeType = AFE_TYPE_FD;
     constexpr aec_mode_t kAecMode = AEC_MODE_FD_LOW_COST;
