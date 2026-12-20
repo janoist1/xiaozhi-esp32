@@ -1,5 +1,4 @@
 #include "micro_wake_word.h"
-#include "audio_tuning.h"
 
 #include <algorithm>
 #include <array>
@@ -647,10 +646,8 @@ void MicroWakeWord::ProcessStep() {
             const float limit =
                 echo && echo_cutoff > 0.0f ? std::min(model.cutoff, echo_cutoff) : model.cutoff;
             const bool hit = model.ProcessFeatures(buffers.features.data(), mean, limit);
-            if (echo && mean >= 0.10f) {
-                // The wake word is starting under the robot's voice: duck playback so the
-                // rest of it (or the next try) gets through. Also barge-in tuning data in the log.
-                audio_tuning::RequestDuck(2500000);
+            if (echo && mean >= 0.15f) {
+                // Barge-in tuning data: what the wake word scores while the robot talks.
                 const int64_t now = esp_timer_get_time();
                 if (hit || now - model.echo_candidate_log_us >= 500000) {
                     model.echo_candidate_log_us = now;
