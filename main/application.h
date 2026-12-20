@@ -190,6 +190,7 @@ private:
     void BeginWakeWordInvoke(const std::string& wake_word);
     void ContinueWakeWordInvoke(const std::string& wake_word);
     void StartListeningAudio();
+    bool IsMicGatedByPlayback();  // ai-robot: drop the playback tail from the listening mic
     void ConfigureWakeWordForListening();
     void HandleTtsStart();
     void HandleTtsAudio(std::unique_ptr<AudioStreamPacket> packet, bool ordered);

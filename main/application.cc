@@ -29,6 +29,11 @@
 static bool s_barge_in_stream = false;
 #endif
 
+// ai-robot: the TTS tail and the listen earcon still ring in the microphone (at full scale, the AEC is
+// off while listening) for a moment after the output queue drains. Listening drops that part.
+static std::atomic<int64_t> s_playback_drained_us{0};
+static constexpr int64_t kMicGateAfterPlaybackUs = 400 * 1000;
+
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
@@ -98,6 +103,7 @@ void Application::Initialize() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
     };
     callbacks.on_playback_drained = [this]() {
+        s_playback_drained_us = esp_timer_get_time();
         xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
     };
     callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
@@ -268,8 +274,9 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_SEND_AUDIO) {
+            const bool mic_gated = IsMicGatedByPlayback();
             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
-                if (!protocol_) {
+                if (!protocol_ || mic_gated) {
                     continue;
                 }
                 if (!protocol_->SendAudio(std::move(packet))) {
@@ -848,6 +855,7 @@ void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_
 
 void Application::HandleToggleChatEvent() {
     auto state = GetDeviceState();
+    ESP_LOGI(TAG, "Toggle chat (button), state %d", (int)state);  // ai-robot: tell button aborts apart in the log
 
     if (state == kDeviceStateNotifying) {
         StopNotification();
@@ -986,6 +994,13 @@ void Application::HandleWakeWordDetectedEvent() {
     auto state = GetDeviceState();
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
+
+    if (state == kDeviceStateListening && IsMicGatedByPlayback()) {
+        // ai-robot: the earcon / TTS tail, or the rest of the wake word that just stopped playback.
+        ESP_LOGI(TAG, "Wake word ignored: playback tail");
+        audio_service_.EnableWakeWordDetection(true);
+        return;
+    }
 
     const bool barge_in = state == kDeviceStateSpeaking || state == kDeviceStateListening ||
                           (state == kDeviceStateIdle && IsTtsPending());
@@ -1230,6 +1245,14 @@ void Application::HideStartupWakeWordHint() {
     Board::GetInstance().GetDisplay()->RemoveChatMessage("assistant",
                                                          startup_wake_word_hint_message_.c_str());
     startup_wake_word_hint_message_.clear();
+}
+
+bool Application::IsMicGatedByPlayback() {
+    if (GetDeviceState() != kDeviceStateListening) {
+        return false;  // while speaking, the server-side barge-in stream is filtered by the server
+    }
+    return !audio_service_.IsPlaybackIdle() ||
+           esp_timer_get_time() - s_playback_drained_us.load() < kMicGateAfterPlaybackUs;
 }
 
 void Application::StartListeningAudio() {
