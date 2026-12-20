@@ -25,6 +25,28 @@ struct EchoInputStats {
 };
 inline EchoInputStats echo_input;
 
+// Uplink chain knobs (microphone -> AFE -> Opus), loaded from NVS (namespace "audio") by the board
+// before the audio service starts; see the board's mic_level.cc (UplinkTuning) for keys and ranges.
+// The defaults are the r28-r32 behaviour. "live" fields apply at once, "boot" fields at the next AFE
+// create (reboot).
+struct Uplink {
+    std::atomic<int32_t> enc_complexity{0};    // live: Opus complexity 0..10 (encoder reopened)
+    std::atomic<int32_t> enc_bitrate_kbps{0};  // live: 0 = auto, else 6..64 kbps
+    std::atomic<int32_t> enc_dtx{1};           // live: discontinuous transmission (silence frames)
+    std::atomic<int32_t> enc_vbr{1};           // live: variable bitrate
+    std::atomic<int32_t> afe_gain_x10{-1};     // boot: AFE output linear gain x10 (1..100); -1 = Kconfig
+    std::atomic<int32_t> ns{0};                // boot: noise suppression 0 off, 1 WebRTC
+    std::atomic<int32_t> agc{0};               // boot: 0 off, 1 WebRTC AGC
+    std::atomic<int32_t> agc_gain_db{9};       // boot: AGC compression gain 0..90 dB
+    std::atomic<int32_t> agc_target_dbfs{3};   // boot: AGC target level, -dBFS 0..31
+    std::atomic<int32_t> vad_mode{0};          // boot: AFE VAD 0 (least strict)..4
+    std::atomic<int32_t> aec_listen{1};        // live: AEC while listening (no playback): 1 on, 0 bypass
+    // Bumped when a live field changes; the encoder / AFE task applies it at its next frame.
+    std::atomic<uint32_t> encoder_generation{0};
+    std::atomic<uint32_t> afe_generation{0};
+};
+inline Uplink uplink;
+
 // Until when the speaker counts as playing: the AEC reference was above the echo level within
 // the last ~250 ms (room reverb). Story pauses stream the microphone only after this.
 inline std::atomic<int64_t> speaker_active_until_us{0};

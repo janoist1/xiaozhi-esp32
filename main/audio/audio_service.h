@@ -159,6 +159,8 @@ private:
     std::unique_ptr<AudioEngine> audio_engine_;
     std::unique_ptr<AudioDebugger> audio_debugger_;
     void* opus_encoder_ = nullptr;
+    uint32_t encoder_generation_ = 0;  // ai-robot: audio_tuning::uplink.encoder_generation applied
+    void OpenEncoder();
     void* opus_decoder_ = nullptr;
     std::vector<int16_t> input_scratch_;
     std::mutex input_resampler_mutex_;

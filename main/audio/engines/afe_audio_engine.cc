@@ -1,5 +1,6 @@
 #include "afe_audio_engine.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <string_view>
@@ -229,14 +230,19 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 #else
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
 #endif
+    // ai-robot: NS/AGC/VAD/gain come from audio_tuning::uplink (NVS, remote tuning; the Kconfig
+    // values are the fallback), applied here at AFE create (boot).
+    auto& uplink = audio_tuning::uplink;
 #if defined(CONFIG_AFE_NS_WEBRTC) && CONFIG_AFE_NS_WEBRTC
     afe_config->ns_init = true;
-    afe_config->afe_ns_mode = AFE_NS_MODE_WEBRTC;
 #else
-    afe_config->ns_init = false;
+    afe_config->ns_init = uplink.ns.load() == 1;
 #endif
+    if (afe_config->ns_init) {
+        afe_config->afe_ns_mode = AFE_NS_MODE_WEBRTC;
+    }
     afe_config->vad_init = kUseAfeForVoiceProcessing;
-    afe_config->vad_mode = VAD_MODE_0;
+    afe_config->vad_mode = static_cast<vad_mode_t>(std::clamp(static_cast<int>(uplink.vad_mode.load()), 0, 4));
     afe_config->vad_min_noise_ms = 100;
     if (vad_model_name != nullptr) {
         afe_config->vad_model_name = vad_model_name;
@@ -277,14 +283,21 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     // WakeNet runs inside the AFE before this gain and is not affected.
     afe_config->afe_linear_gain = CONFIG_AFE_LINEAR_GAIN_X10 / 10.0f;
 #endif
+    if (uplink.afe_gain_x10.load() > 0) {
+        afe_config->afe_linear_gain = std::clamp(static_cast<int>(uplink.afe_gain_x10.load()), 1, 100) / 10.0f;
+    }
 #if CONFIG_AFE_AGC_WEBRTC
     afe_config->agc_init = true;
-    afe_config->agc_mode = AFE_AGC_MODE_WEBRTC;
     afe_config->agc_compression_gain_db = CONFIG_AFE_AGC_COMPRESSION_GAIN_DB;
     afe_config->agc_target_level_dbfs = CONFIG_AFE_AGC_TARGET_LEVEL_DBFS;
 #else
-    afe_config->agc_init = false;
+    afe_config->agc_init = uplink.agc.load() == 1;
+    afe_config->agc_compression_gain_db = std::clamp(static_cast<int>(uplink.agc_gain_db.load()), 0, 90);
+    afe_config->agc_target_level_dbfs = std::clamp(static_cast<int>(uplink.agc_target_dbfs.load()), 0, 31);
 #endif
+    if (afe_config->agc_init) {
+        afe_config->agc_mode = AFE_AGC_MODE_WEBRTC;
+    }
     afe_config->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
 
     ESP_LOGI(TAG, "Before AFE create: free=%u min=%u largest=%u",
@@ -632,8 +645,13 @@ void AfeAudioEngine::ApplyAfeControls() {
         }
     }
     if (codec_->input_reference()) {
-        const bool enable_aec = (bits & kWakeWordEnabled) ||
-                                (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled));
+        bool enable_aec = (bits & kWakeWordEnabled) ||
+                          (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled));
+        // ai-robot: no barge-in, so the microphone is not sent while the speaker plays; while
+        // listening the AEC only sees a silent reference and can be bypassed (aec_listen 0).
+        if ((bits & kVoiceProcessingEnabled) && audio_tuning::uplink.aec_listen.load() == 0) {
+            enable_aec = false;
+        }
         if (enable_aec) {
             afe_iface_->enable_aec(afe_data_);
         } else {
@@ -676,7 +694,9 @@ void AfeAudioEngine::ProcessingTask() {
         if ((xEventGroupGetBits(event_group_) & kAfeActive) == 0) {
             continue;
         }
-        if (afe_control_dirty_.exchange(false)) {
+        const uint32_t tuning_generation = audio_tuning::uplink.afe_generation.load();
+        if (afe_control_dirty_.exchange(false) || tuning_generation != applied_tuning_generation_) {
+            applied_tuning_generation_ = tuning_generation;
             // WakeNet/AEC toggles are not safe against a concurrent fetch,
             // so they are applied here, in the task that owns the fetch side.
             ApplyAfeControls();

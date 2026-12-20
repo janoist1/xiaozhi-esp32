@@ -1,4 +1,5 @@
 #include "audio_service.h"
+#include "audio_tuning.h"
 #include "latency_trace.h"
 
 #include <esp_log.h>
@@ -53,6 +54,34 @@ AudioService::~AudioService() {
     }
 }
 
+// ai-robot: the encoder settings come from audio_tuning::uplink (NVS, remote tuning). Called at start
+// and, from the encode path, when encoder_generation changes (at a frame boundary, same task).
+void AudioService::OpenEncoder() {
+    auto& u = audio_tuning::uplink;
+    encoder_generation_ = u.encoder_generation.load();
+    if (opus_encoder_ != nullptr) {
+        esp_opus_enc_close(opus_encoder_);
+        opus_encoder_ = nullptr;
+    }
+    esp_opus_enc_config_t opus_enc_cfg = AS_OPUS_ENC_CONFIG();
+    const int kbps = u.enc_bitrate_kbps.load();
+    opus_enc_cfg.bitrate = kbps > 0 ? kbps * 1000 : ESP_OPUS_BITRATE_AUTO;
+    opus_enc_cfg.complexity = std::clamp(static_cast<int>(u.enc_complexity.load()), 0, 10);
+    opus_enc_cfg.enable_dtx = u.enc_dtx.load() != 0;
+    opus_enc_cfg.enable_vbr = u.enc_vbr.load() != 0;
+    auto ret = esp_opus_enc_open(&opus_enc_cfg, sizeof(esp_opus_enc_config_t), &opus_encoder_);
+    if (opus_encoder_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to create audio encoder, error code: %d", ret);
+        return;
+    }
+    encoder_sample_rate_ = 16000;
+    encoder_duration_ms_ = OPUS_FRAME_DURATION_MS;
+    esp_opus_enc_get_frame_size(opus_encoder_, &encoder_frame_size_, &encoder_outbuf_size_);
+    encoder_frame_size_ = encoder_frame_size_ / sizeof(int16_t);
+    ESP_LOGI(TAG, "Opus encoder: complexity %d, bitrate %s%d, DTX %d, VBR %d", opus_enc_cfg.complexity,
+             kbps > 0 ? "" : "auto/", kbps, opus_enc_cfg.enable_dtx, opus_enc_cfg.enable_vbr);
+}
+
 void AudioService::Initialize(AudioCodec* codec) {
     codec_ = codec;
     codec_->Start();
@@ -67,16 +96,7 @@ void AudioService::Initialize(AudioCodec* codec) {
         decoder_duration_ms_ = OPUS_FRAME_DURATION_MS;
         decoder_frame_size_ = decoder_sample_rate_ / 1000 * OPUS_FRAME_DURATION_MS;
     }
-    esp_opus_enc_config_t opus_enc_cfg = AS_OPUS_ENC_CONFIG();
-    ret = esp_opus_enc_open(&opus_enc_cfg, sizeof(esp_opus_enc_config_t), &opus_encoder_);
-    if (opus_encoder_ == nullptr) {
-        ESP_LOGE(TAG, "Failed to create audio encoder, error code: %d", ret);
-    } else {
-        encoder_sample_rate_ = 16000;
-        encoder_duration_ms_ = OPUS_FRAME_DURATION_MS;
-        esp_opus_enc_get_frame_size(opus_encoder_, &encoder_frame_size_, &encoder_outbuf_size_);
-        encoder_frame_size_ = encoder_frame_size_ / sizeof(int16_t);
-    }
+    OpenEncoder();
 
     if (codec->input_sample_rate() != 16000) {
         esp_ae_rate_cvt_cfg_t input_resampler_cfg = RATE_CVT_CFG(
@@ -581,6 +601,9 @@ void AudioService::OpusCodecTask() {
             packet->sample_rate = 16000;
             packet->timestamp = task.timestamp;
 
+            if (encoder_generation_ != audio_tuning::uplink.encoder_generation.load()) {
+                OpenEncoder();  // remote tuning changed a setting; the frame size stays the same
+            }
             if (opus_encoder_ != nullptr && task.pcm.size() == encoder_frame_size_) {
                 packet->payload.resize(encoder_outbuf_size_);
                 esp_audio_enc_in_frame_t in = {
